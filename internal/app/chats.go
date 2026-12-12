@@ -1,13 +1,12 @@
 package app
 
 import (
-	"context"
-	"log"
-	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/appstate"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -53,43 +52,55 @@ func (a *App) ArchiveChat(chat string, archive bool, lastTS int64) {
 }
 
 func (a *App) syncState(chat string, build func(types.JID) appstate.PatchInfo) {
-	cli := a.client()
-	if cli == nil || !cli.IsConnected() {
-		return
-	}
 	j, err := types.ParseJID(chat)
 	if err != nil {
 		return
 	}
-	if err := cli.SendAppState(context.Background(), build(j)); err != nil {
-		log.Printf("app state: %v", err)
-	}
+	a.pushState(build(j))
 }
 
-// appStateMarker records that the full app state sync ran. Bump its version
-// when a new kind of synced state is handled, so existing installs fetch it
-// once (v2: favourite stickers).
-const appStateMarker = "appstate-synced-v2"
-
-// syncChatFlags pulls pinned/archived chats and favourite stickers from the
-// phone once; later changes arrive as events.
-func (a *App) syncChatFlags() {
-	marker := filepath.Join(DataDir(), appStateMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return
-	}
+// RemoveChats deletes chats here and on the phone. A group the user is still
+// in cannot be deleted, so its messages are cleared and it stays in the list.
+func (a *App) RemoveChats(chats []string) {
 	cli := a.client()
 	if cli == nil {
 		return
 	}
-	for _, name := range []appstate.WAPatchName{appstate.WAPatchRegularHigh, appstate.WAPatchRegular, appstate.WAPatchRegularLow} {
-		if err := cli.FetchAppState(context.Background(), name, true, false); err != nil {
-			log.Printf("fetch app state %s: %v", name, err)
-			return
+	var muts []appstate.MutationInfo
+	for _, chat := range chats {
+		j, err := types.ParseJID(a.db.RawJID(chat))
+		if err != nil {
+			continue
+		}
+		ts, key := time.Now(), (*waCommon.MessageKey)(nil)
+		if m, ok := a.db.Last(chat); ok {
+			ts = time.Unix(m.TS, 0)
+			sender, _ := types.ParseJID(m.SenderRaw)
+			if m.FromMe {
+				sender = types.EmptyJID
+			}
+			key = cli.BuildMessageKey(j, sender, m.ID)
+		}
+		p := appstate.BuildDeleteChat(j, ts, key, true)
+		if strings.HasSuffix(chat, "@"+types.GroupServer) {
+			rng := p.Mutations[0].Value.GetDeleteChatAction().GetMessageRange()
+			muts = append(muts, appstate.MutationInfo{
+				Index:   []string{appstate.IndexClearChat, j.String(), "1", "0"}, // starred too, keep media
+				Version: 6,
+				Value: &waSyncAction.SyncActionValue{
+					ClearChatAction: &waSyncAction.ClearChatAction{MessageRange: rng}},
+			})
+			a.db.ClearChatUpTo(chat, time.Now().Unix())
+		} else {
+			muts = append(muts, p.Mutations...)
+			a.db.DeleteChatUpTo(chat, time.Now().Unix())
+			a.dropOpenChat(chat)
 		}
 	}
-	os.WriteFile(marker, nil, 0o600)
-	a.reloadChats()
+	a.refresh("")
+	if len(muts) > 0 {
+		a.pushState(appstate.PatchInfo{Type: appstate.WAPatchRegularHigh, Mutations: muts})
+	}
 }
 
 // dropOpenChat closes the conversation when it was deleted elsewhere.

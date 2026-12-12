@@ -31,6 +31,7 @@ func Run(w *app.Window, a *core.App, hidden bool) {
 				win32.StyleTitleBar(e.HWND, win32.ColorRef(HexCaption), win32.ColorRef(HexCaptionText), win32.ColorRef(HexEdge))
 				win32.SetWindowIcon(e.HWND, assets.Icon)
 				a.SetWindow(e.HWND)
+				win32.BadgeWindow(e.HWND, assets.Icon)
 				hide := hidden
 				hidden = false
 				go func() {

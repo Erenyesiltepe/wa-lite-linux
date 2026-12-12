@@ -16,7 +16,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
-	"gioui.org/unit"
 	"gioui.org/widget"
 
 	core "wa-lite/internal/app"
@@ -42,7 +41,14 @@ type ctxMenu struct {
 	chat       *store.Chat     // chat the menu is open for (sidebar), else msg
 	chatTarget *store.Chat     // chat row under the pointer when the right button went down
 	tags       map[string]*byte
-	btn        [8]widget.Clickable
+	btn        [12]widget.Clickable
+	last       image.Point // last press anywhere, in window coordinates
+
+	// reactions at the top of a message's menu
+	emo       clickables
+	emoMore   widget.Clickable
+	allEmoji  bool // the full set is open
+	emojiOnly bool // opened from the smiley: no actions below
 
 	// reordering: a pinned chat being dragged up or down the sidebar
 	pdKey   string
@@ -209,10 +215,11 @@ func (u *UI) menuActions(m store.Msg) []menuAction {
 			gtx.Execute(key.FocusCmd{Tag: &u.composer})
 		}})
 	}
-	out = append(out, menuAction{label: "Benden sil", danger: true, run: func(gtx C) { u.forget(m, false) }})
-	if canRevoke(m) {
-		out = append(out, menuAction{label: "Herkesten sil", danger: true, run: func(gtx C) { u.forget(m, true) }})
-	}
+	out = append(out, menuAction{label: "Seç", run: func(gtx C) {
+		u.picked = map[string]store.Msg{m.Key(): m}
+		gtx.Execute(key.FocusCmd{Tag: &u.composer}) // so Esc, Ctrl+C and Delete reach us
+	}})
+	out = append(out, menuAction{label: "Sil", danger: true, run: func(gtx C) { u.askDelete([]store.Msg{m}) }})
 	return out
 }
 
@@ -293,22 +300,23 @@ func (u *UI) chatActions(ch store.Chat) []menuAction {
 		l = "Arşivden çıkar"
 	}
 	out = append(out, menuAction{label: l, run: func(gtx C) { go u.a.ArchiveChat(ch.JID, !ch.Archived, ch.LastTS) }})
+	out = append(out, menuAction{label: "Seç", run: func(gtx C) {
+		u.chatPick = map[string]store.Chat{ch.JID: ch}
+		if u.collapsed { // the rail has no room for ticks
+			u.toggleSidebar()
+		}
+		gtx.Execute(key.FocusCmd{Tag: &u.composer})
+	}})
+	l = "Sohbeti sil"
+	if isGroup(ch.JID) {
+		l = "Sohbeti temizle"
+	}
+	out = append(out, menuAction{label: l, danger: true, run: func(gtx C) { u.askRemoveChats([]store.Chat{ch}) }})
 	return out
 }
 
-func (u *UI) forget(m store.Msg, everyone bool) {
-	if u.replying != nil && u.replying.Key() == m.Key() {
-		u.replying = nil
-	}
-	if u.editing != nil && u.editing.Key() == m.Key() {
-		u.editing = nil
-		u.composer.SetText("")
-	}
-	go u.a.DeleteMessage(m.Chat, m.ID, everyone)
-}
-
 // ctxLayer opens and closes the menu and draws it above everything else.
-func (u *UI) ctxLayer(gtx C) D {
+func (u *UI) ctxLayer(gtx C, s core.Snapshot) D {
 	size := gtx.Constraints.Max
 	c := &u.ctx
 	// Whole-window watcher: gives window coordinates for the click.
@@ -322,10 +330,11 @@ func (u *UI) ctxLayer(gtx C) D {
 			continue
 		}
 		pt := e.Position.Round()
+		c.last = pt
 		if c.open && pt.In(c.rect) {
 			continue
 		}
-		c.open = false
+		c.open, c.allEmoji, c.emojiOnly = false, false, false
 		if e.Buttons.Contain(pointer.ButtonSecondary) {
 			switch {
 			case c.chatTarget != nil:
@@ -358,7 +367,7 @@ func (u *UI) ctxLayer(gtx C) D {
 	var acts []menuAction
 	if c.chat != nil {
 		acts = u.chatActions(*c.chat)
-	} else {
+	} else if !c.emojiOnly && !c.allEmoji {
 		acts = u.menuActions(c.msg)
 	}
 	for i := range acts {
@@ -367,26 +376,53 @@ func (u *UI) ctxLayer(gtx C) D {
 			c.open = false
 		}
 	}
+	react := c.chat == nil && canReact(c.msg)
+	if react {
+		for _, e := range moreEmoji { // holds the quick ones too
+			if c.emo.get(e).Clicked(gtx) {
+				m := c.msg
+				go u.a.React(m, e)
+				c.open = false
+			}
+		}
+		if c.emoMore.Clicked(gtx) {
+			c.allEmoji = true
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}
 	if !c.open {
 		return D{Size: size}
 	}
 
-	items := make([]layout.FlexChild, len(acts))
-	for i, a := range acts {
-		items[i] = layout.Rigid(func(gtx C) D { return u.menuItem(gtx, &c.btn[i], a.label, a.danger) })
+	var items []layout.FlexChild
+	if react {
+		items = append(items, layout.Rigid(func(gtx C) D { return u.emojiPicker(gtx, c.msg, s.Own) }))
+		if len(acts) > 0 {
+			items = append(items, layout.Rigid(func(gtx C) D { return layout.Inset{Top: 4, Bottom: 4}.Layout(gtx, hline) }))
+		}
 	}
-	w, h := gtx.Dp(172), gtx.Dp(unit.Dp(len(acts)*30+10))
-	x := max(min(c.pos.X, size.X-w-gtx.Dp(8)), 0)
-	y := max(min(c.pos.Y, size.Y-h-gtx.Dp(8)), 0)
-	c.rect = image.Rect(x, y, x+w, y+h)
-	defer offset(gtx, image.Pt(x, y))()
-	gtx.Constraints = layout.Constraints{Max: image.Pt(w, size.Y)}
-	surface(gtx, rgb(0x0B0B0D), rgb(0x2A2A2F), 8, func(gtx C) D {
+	for i, a := range acts {
+		items = append(items, layout.Rigid(func(gtx C) D { return u.menuItem(gtx, &c.btn[i], a.label, a.danger) }))
+	}
+	w := gtx.Dp(180)
+	if react {
+		w = 7*gtx.Dp(32) + 2*gtx.Dp(4)
+	}
+	mg := gtx
+	mg.Constraints = layout.Constraints{Max: image.Pt(w, size.Y)}
+	rec := op.Record(gtx.Ops)
+	d := surface(mg, rgb(0x0B0B0D), rgb(0x2A2A2F), 8, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.UniformInset(4).Layout(gtx, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, items...)
 		})
 	})
+	call := rec.Stop()
+	x := max(min(c.pos.X, size.X-w-gtx.Dp(8)), 0)
+	y := max(min(c.pos.Y, size.Y-d.Size.Y-gtx.Dp(8)), 0)
+	c.rect = image.Rectangle{Max: d.Size}.Add(image.Pt(x, y))
+	defer offset(gtx, image.Pt(x, y))()
+	call.Add(gtx.Ops)
 	return D{Size: size}
 }
 

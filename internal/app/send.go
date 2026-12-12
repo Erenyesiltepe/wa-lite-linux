@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 
@@ -108,29 +110,58 @@ func (a *App) sendText(chat, text string, mentions []string, reply *Reply) {
 	a.finishSend(chat, id, err)
 }
 
-// DeleteMessage removes a message. everyone revokes one of our own messages for
-// all participants; otherwise it only disappears from this device.
-func (a *App) DeleteMessage(chat, id string, everyone bool) {
-	if everyone {
-		cli := a.client()
-		if !a.connected() {
-			a.set(func() { a.err = "Bağlantı yok, mesaj silinemedi." })
-			return
+// DeleteMessages removes messages of one chat. everyone revokes the user's own
+// ones for all participants; otherwise they go from this device and the phone.
+func (a *App) DeleteMessages(chat string, msgs []store.Msg, everyone bool) {
+	cli := a.client()
+	if !everyone {
+		ids := make([]string, len(msgs))
+		for i, m := range msgs {
+			ids[i] = m.ID
 		}
-		to, err := types.ParseJID(chat)
-		if err != nil {
-			return
-		}
-		if _, err = cli.SendMessage(context.Background(), to, cli.BuildRevoke(to, types.EmptyJID, id)); err != nil {
+		a.db.Delete(chat, ids...)
+		a.refresh(chat)
+		a.pushState(deleteForMe(a.db.RawJID(chat), msgs))
+		return
+	}
+	if !a.connected() {
+		a.set(func() { a.err = "Bağlantı yok, mesaj silinemedi." })
+		return
+	}
+	to, err := types.ParseJID(chat)
+	if err != nil {
+		return
+	}
+	for _, m := range msgs {
+		if _, err = cli.SendMessage(context.Background(), to, cli.BuildRevoke(to, types.EmptyJID, m.ID)); err != nil {
 			log.Printf("revoke: %v", err)
 			a.set(func() { a.err = "Silinemedi: " + err.Error() })
-			return
+			break
 		}
-		a.db.SetDeleted(chat, id)
-	} else {
-		a.db.Delete(chat, id)
+		a.db.SetDeleted(chat, m.ID)
 	}
 	a.refresh(chat)
+}
+
+// deleteForMe is the synced "delete for me" of messages in one chat.
+func deleteForMe(rawChat string, msgs []store.Msg) appstate.PatchInfo {
+	p := appstate.PatchInfo{Type: appstate.WAPatchRegularHigh}
+	group := strings.HasSuffix(rawChat, "@"+types.GroupServer)
+	for _, m := range msgs {
+		fromMe, sender := "0", "0"
+		if m.FromMe {
+			fromMe = "1"
+		} else if group {
+			sender = m.SenderRaw
+		}
+		p.Mutations = append(p.Mutations, appstate.MutationInfo{
+			Index:   []string{appstate.IndexDeleteMessageForMe, rawChat, m.ID, fromMe, sender},
+			Version: 3,
+			Value: &waSyncAction.SyncActionValue{DeleteMessageForMeAction: &waSyncAction.DeleteMessageForMeAction{
+				DeleteMedia: proto.Bool(false), MessageTimestamp: proto.Int64(m.TS)}},
+		})
+	}
+	return p
 }
 
 // EditMessage replaces the text of one of our own messages.

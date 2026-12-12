@@ -109,6 +109,21 @@ func (u *UI) iconButton(gtx C, cl *widget.Clickable, ic iconFn, size unit.Dp, co
 	})
 }
 
+// textButton is an icon with a word beside it.
+func (u *UI) textButton(gtx C, cl *widget.Clickable, ic iconFn, text string, col color.NRGBA) D {
+	return cl.Layout(gtx, func(gtx C) D {
+		return withBg(gtx, hoverBg(gtx, cl, color.NRGBA{}, colSel, colBorder), 7, func(gtx C) D {
+			return layout.Inset{Left: 8, Right: 10, Top: 7, Bottom: 7}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return strokeIcon(gtx, 17, col, ic) }),
+					layout.Rigid(layout.Spacer{Width: 5}.Layout),
+					layout.Rigid(u.label(12.5, text, col, font.Medium, 1).Layout),
+				)
+			})
+		})
+	})
+}
+
 func styleScroll(ls *material.ListStyle) {
 	ls.Indicator.Color = rgb(0x232327)
 	ls.Indicator.HoverColor = rgb(0x38383E)

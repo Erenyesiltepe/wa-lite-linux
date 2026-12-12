@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image/color"
+	"math"
 	"time"
 
 	"gioui.org/op"
@@ -91,4 +92,54 @@ func pruneFades(now time.Time) {
 			delete(fades, k)
 		}
 	}
+}
+
+// spring is a 0..1 value that moves like a weight on a critically damped
+// spring: it starts and stops softly, and turning back halfway keeps its speed
+// instead of jumping.
+type spring struct {
+	x, v float32
+	at   time.Time
+	set  bool
+}
+
+const springRate = 24 // 1/s; settles in about a quarter of a second
+
+func (s *spring) value(gtx C, on bool) float32 {
+	target := float32(0)
+	if on {
+		target = 1
+	}
+	dt := float32(gtx.Now.Sub(s.at).Seconds())
+	s.at = gtx.Now
+	if !s.set {
+		s.x, s.set = target, true
+	}
+	if s.x == target && s.v == 0 {
+		return s.x
+	}
+	if dt > .05 { // first frame after a pause
+		dt = .016
+	}
+	// exact solution of x" = -w²(x-target) - 2w·x' over dt, so it is stable at any frame rate
+	d := s.x - target
+	c := s.v + springRate*d
+	e := float32(math.Exp(float64(-springRate * dt)))
+	s.x = target + (d+c*dt)*e
+	s.v = (s.v - springRate*c*dt) * e
+	if a, b := s.x-target, s.v; a < .002 && a > -.002 && b < .05 && b > -.05 {
+		s.x, s.v = target, 0
+	} else {
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return min(max(s.x, 0), 1)
+}
+
+// lerp is the point t of the way from a to b.
+func lerp(a, b, t float32) float32 { return a + (b-a)*t }
+
+// faded is c with its alpha scaled by a.
+func faded(c color.NRGBA, a float32) color.NRGBA {
+	c.A = uint8(float32(c.A)*min(max(a, 0), 1) + .5)
+	return c
 }

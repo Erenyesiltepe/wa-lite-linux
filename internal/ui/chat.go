@@ -27,10 +27,17 @@ func (u *UI) chat(gtx C, s core.Snapshot) D {
 	if s.Selected != u.shownChat {
 		u.openChat(gtx, s.Selected)
 	}
+	u.gut = gutter(gtx, gtx.Constraints.Max.X)
+	u.pickKeys(gtx)
 	u.handleComposer(gtx, s)
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return u.chatHeader(gtx, s) }),
+		layout.Rigid(func(gtx C) D {
+			if u.picked != nil {
+				return u.pickBar(gtx)
+			}
+			return u.chatHeader(gtx, s)
+		}),
 		layout.Rigid(hline),
 		layout.Flexed(1, func(gtx C) D {
 			// the typing bubble takes its own row under the messages, so it
@@ -55,6 +62,9 @@ func (u *UI) openChat(gtx C, jid string) {
 	u.jump, u.hlID, u.stickerOpen = "", "", false
 	u.quoteBt = clickables{}
 	u.selClear()
+	u.picked = nil
+	u.hoverMsg, u.hoverTags = "", map[string]*byte{}
+	u.pickBt, u.reactBt = clickables{}, clickables{}
 	u.mention = newMention()
 	u.rich = map[string]*richtext.InteractiveText{}
 	u.mediaBt, u.saveBt = clickables{}, clickables{}
@@ -83,7 +93,7 @@ func (u *UI) chatHeader(gtx C, s core.Snapshot) D {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	return layout.Inset{Left: 20, Right: 20, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return u.avatar(gtx, s, s.Selected, title, 28) }),
+			layout.Rigid(func(gtx C) D { return u.avatar(gtx, s, s.Selected, title, 32) }),
 			layout.Rigid(layout.Spacer{Width: 10}.Layout),
 			layout.Rigid(u.label(13.5, title, colText, font.SemiBold, 1).Layout),
 			layout.Rigid(layout.Spacer{Width: 8}.Layout),
@@ -171,7 +181,12 @@ func (u *UI) messages(gtx C, s core.Snapshot) D {
 				return u.highlighted(gtx, r.msg.ID, func(gtx C) D { return u.msgRow(gtx, s, r, group) })
 			}
 			var d D
-			if i >= lo && i <= hi {
+			_, ticked := u.picked[r.msg.Key()]
+			if u.picked != nil {
+				inner := body
+				body = func(gtx C) D { return u.pickable(gtx, r.msg, ticked, inner) }
+			}
+			if ticked || i >= lo && i <= hi {
 				d = u.selected(gtx, body)
 			} else {
 				d = body(gtx)
@@ -252,7 +267,7 @@ func (u *UI) highlighted(gtx C, id string, w layout.Widget) D {
 }
 
 func (u *UI) daySep(gtx C, day string) D {
-	return layout.Inset{Top: 18, Bottom: 8, Left: 20, Right: 20}.Layout(gtx, func(gtx C) D {
+	return layout.Inset{Top: 18, Bottom: 8, Left: 20 + u.gut, Right: 20 + u.gut}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		line := func(gtx C) D {
 			return layout.Center.Layout(gtx, func(gtx C) D {
@@ -294,7 +309,7 @@ func (u *UI) typing(gtx C, s core.Snapshot) D {
 	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(step)})
 
 	gtx.Constraints.Min.X = 0
-	return layout.Inset{Left: 20, Top: 2, Bottom: 10}.Layout(gtx, func(gtx C) D {
+	return layout.Inset{Left: 20 + u.gut, Top: 2, Bottom: 10}.Layout(gtx, func(gtx C) D {
 		return surface(gtx, colTheirs, colBorder, 10, func(gtx C) D {
 			return layout.Inset{Left: 11, Right: 12, Top: 6, Bottom: 7}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,

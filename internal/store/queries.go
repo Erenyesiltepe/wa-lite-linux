@@ -1,14 +1,18 @@
 package store
 
-import "log"
+import (
+	"database/sql"
+	"errors"
+	"log"
+)
 
 // Insert stores a message and bumps the chat's last message. Reports whether it was new.
 func Insert(x Execer, m Msg) bool {
 	res, err := x.Exec(`INSERT OR IGNORE INTO messages(chat,id,chat_raw,sender,sender_raw,from_me,ts,text,read,state,
-		kind,raw,thumb,w,h,file_name,size,mime,local,ack,reply_id,reply_to,reply_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		kind,raw,thumb,w,h,file_name,size,mime,local,ack,reply_id,reply_to,reply_text,snd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.Chat, m.ID, m.ChatRaw, m.Sender, m.SenderRaw, m.FromMe, m.TS, m.Text, m.Read, m.State,
 		m.Kind, m.Raw, m.Thumb, m.W, m.H, m.FileName, m.Size, m.Mime, m.Local, m.Ack,
-		m.ReplyID, m.ReplyTo, m.ReplyText)
+		m.ReplyID, m.ReplyTo, m.ReplyText, m.Snd)
 	if err != nil {
 		log.Printf("insert msg: %v", err)
 		return false
@@ -55,13 +59,110 @@ func (d *DB) OrderTS(chat string, ts int64) int64 {
 	return ts
 }
 
+// PutReaction records who reacted to a message with what; an empty emoji takes
+// the reaction back. An older event never overrides a newer one.
+func PutReaction(x Execer, chat, msg, sender, emoji string, ts int64) {
+	if _, err := x.Exec(`INSERT INTO reactions(chat,msg,sender,emoji,ts) VALUES(?,?,?,?,?)
+		ON CONFLICT(chat,msg,sender) DO UPDATE SET emoji=excluded.emoji, ts=excluded.ts WHERE excluded.ts>=reactions.ts`,
+		chat, msg, sender, emoji, ts); err != nil {
+		log.Printf("reaction: %v", err)
+	}
+}
+
+// fillReactions adds the reactions of the newest limit messages to msgs.
+func (d *DB) fillReactions(chat string, limit int, msgs []Msg) {
+	rows, err := d.Query(`SELECT msg,sender,emoji FROM reactions WHERE chat=? AND emoji<>''
+		AND msg IN (SELECT id FROM messages WHERE chat=? ORDER BY ts DESC, rowid DESC LIMIT ?) ORDER BY ts`, chat, chat, limit)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	by := map[string][]Reaction{}
+	for rows.Next() {
+		var id string
+		var r Reaction
+		if rows.Scan(&id, &r.Sender, &r.Emoji) == nil {
+			by[id] = append(by[id], r)
+		}
+	}
+	if len(by) == 0 {
+		return
+	}
+	for i := range msgs {
+		msgs[i].Reactions = by[msgs[i].ID]
+	}
+}
+
+// Last returns the newest message of a chat (without media fields).
+func (d *DB) Last(chat string) (m Msg, ok bool) {
+	m.Chat = chat
+	err := d.QueryRow(`SELECT id,chat_raw,sender,sender_raw,from_me,ts FROM messages WHERE chat=?
+		ORDER BY ts DESC, rowid DESC LIMIT 1`, chat).Scan(&m.ID, &m.ChatRaw, &m.Sender, &m.SenderRaw, &m.FromMe, &m.TS)
+	return m, err == nil
+}
+
+// RawJID is the chat's address as WhatsApp last used it (it may be an @lid
+// one); synced state has to name the chat the same way.
+func (d *DB) RawJID(chat string) string {
+	raw := ""
+	d.QueryRow(`SELECT chat_raw FROM messages WHERE chat=? AND from_me=0 AND chat_raw<>''
+		ORDER BY ts DESC, rowid DESC LIMIT 1`, chat).Scan(&raw)
+	if raw == "" {
+		return chat
+	}
+	return raw
+}
+
+// OwnStickers lists the newest stickers the user sent, from any device.
+func (d *DB) OwnStickers(limit int) []Msg {
+	return d.stickers(`from_me=1 ORDER BY ts DESC LIMIT ?`, limit)
+}
+
+// StickersLike lists stickers whose stored message contains the given bytes
+// (a file hash), newest first.
+func (d *DB) StickersLike(b []byte) []Msg {
+	if len(b) == 0 {
+		return nil
+	}
+	return d.stickers(`instr(raw,?)>0 ORDER BY ts DESC LIMIT 5`, b)
+}
+
+// AllStickers lists every sticker with its stored message.
+func (d *DB) AllStickers() []Msg { return d.stickers(`1=1 LIMIT ?`, -1) }
+
+// SetSound records the length of a sticker's sound.
+func (d *DB) SetSound(chat, id string, sec int) {
+	d.Exec(`UPDATE messages SET snd=? WHERE chat=? AND id=?`, sec, chat, id)
+}
+
+func (d *DB) stickers(where string, arg any) (out []Msg) {
+	rows, err := d.Query(`SELECT chat,id,ts,mime,local,raw FROM messages WHERE kind='sticker' AND raw IS NOT NULL AND `+where, arg)
+	if err != nil {
+		log.Printf("stickers: %v", err)
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		m := Msg{Kind: KindSticker}
+		if rows.Scan(&m.Chat, &m.ID, &m.TS, &m.Mime, &m.Local, &m.Raw) == nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (d *DB) refreshPreview(chat string) {
 	var m Msg
 	err := d.QueryRow(`SELECT from_me,text,kind,file_name FROM messages WHERE chat=? ORDER BY ts DESC, rowid DESC LIMIT 1`, chat).
 		Scan(&m.FromMe, &m.Text, &m.Kind, &m.FileName)
-	if err == nil {
-		d.Exec(`UPDATE chats SET last_text=? WHERE jid=?`, Preview(m), chat)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return
 	}
+	last := "" // nothing left: an empty chat shows no preview
+	if err == nil {
+		last = Preview(m)
+	}
+	d.Exec(`UPDATE chats SET last_text=? WHERE jid=?`, last, chat)
 }
 
 // SetText replaces a message body (edits).
@@ -70,9 +171,19 @@ func (d *DB) SetText(chat, id, text string) {
 	d.refreshPreview(chat)
 }
 
-// Delete removes a message from this device only.
-func (d *DB) Delete(chat, id string) {
-	d.Exec(`DELETE FROM messages WHERE chat=? AND id=?`, chat, id)
+// Delete removes messages from this device's cache.
+func (d *DB) Delete(chat string, ids ...string) {
+	for _, id := range ids {
+		d.Exec(`DELETE FROM messages WHERE chat=? AND id=?`, chat, id)
+		d.Exec(`DELETE FROM reactions WHERE chat=? AND msg=?`, chat, id)
+	}
+	d.refreshPreview(chat)
+}
+
+// ClearChatUpTo empties a chat up to ts but keeps it in the list.
+func (d *DB) ClearChatUpTo(chat string, ts int64) {
+	d.Exec(`DELETE FROM messages WHERE chat=? AND ts<=?`, chat, ts)
+	d.Exec(`UPDATE chats SET unread=0 WHERE jid=?`, chat)
 	d.refreshPreview(chat)
 }
 
@@ -84,6 +195,7 @@ func (d *DB) DeleteChatUpTo(chat string, ts int64) {
 	d.QueryRow(`SELECT count(*) FROM messages WHERE chat=?`, chat).Scan(&n)
 	if n == 0 {
 		d.Exec(`DELETE FROM chats WHERE jid=?`, chat)
+		d.Exec(`DELETE FROM reactions WHERE chat=?`, chat)
 	} else {
 		d.refreshPreview(chat)
 	}
@@ -158,7 +270,7 @@ func (d *DB) Chats(limit int, archived bool) (out []Chat, more bool) {
 // Messages returns the newest limit messages of a chat, oldest first. more reports that older ones exist.
 func (d *DB) Messages(chat string, limit int) (out []Msg, more bool) {
 	rows, err := d.Query(`SELECT id,chat_raw,sender,sender_raw,from_me,ts,text,read,state,
-		kind,thumb,w,h,file_name,size,mime,local,ack,reply_id,reply_to,reply_text FROM messages
+		kind,thumb,w,h,file_name,size,mime,local,ack,reply_id,reply_to,reply_text,snd FROM messages
 		WHERE chat=? ORDER BY ts DESC, rowid DESC LIMIT ?`, chat, limit+1)
 	if err != nil {
 		log.Printf("messages: %v", err)
@@ -169,13 +281,15 @@ func (d *DB) Messages(chat string, limit int) (out []Msg, more bool) {
 		m := Msg{Chat: chat}
 		if rows.Scan(&m.ID, &m.ChatRaw, &m.Sender, &m.SenderRaw, &m.FromMe, &m.TS, &m.Text, &m.Read, &m.State,
 			&m.Kind, &m.Thumb, &m.W, &m.H, &m.FileName, &m.Size, &m.Mime, &m.Local, &m.Ack,
-			&m.ReplyID, &m.ReplyTo, &m.ReplyText) == nil {
+			&m.ReplyID, &m.ReplyTo, &m.ReplyText, &m.Snd) == nil {
 			out = append(out, m)
 		}
 	}
+	rows.Close() // one connection: free it before the next query
 	if len(out) > limit {
 		out, more = out[:limit], true
 	}
+	d.fillReactions(chat, limit, out)
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
@@ -261,9 +375,25 @@ func (d *DB) ArchivedCount() (n int) {
 	return
 }
 
-// TotalUnread counts unread incoming messages over every chat.
-func (d *DB) TotalUnread() (n int) {
-	d.QueryRow(`SELECT COALESCE(SUM(unread),0) FROM chats WHERE archived=0`).Scan(&n)
+// ReadUpTo marks a chat read up to the newest of the given messages (read on
+// another device); later ones stay unread.
+func (d *DB) ReadUpTo(chat string, ids []string) {
+	var ts int64
+	for _, id := range ids {
+		var t int64
+		d.QueryRow(`SELECT ts FROM messages WHERE chat=? AND id=?`, chat, id).Scan(&t)
+		ts = max(ts, t)
+	}
+	if ts == 0 {
+		return
+	}
+	d.Exec(`UPDATE messages SET read=1 WHERE chat=? AND read=0 AND ts<=?`, chat, ts)
+	d.Exec(`UPDATE chats SET unread=(SELECT count(*) FROM messages WHERE chat=? AND from_me=0 AND read=0) WHERE jid=?`, chat, chat)
+}
+
+// UnreadChats counts the chats with unread messages, as the phone's badge does.
+func (d *DB) UnreadChats() (n int) {
+	d.QueryRow(`SELECT count(*) FROM chats WHERE archived=0 AND unread>0`).Scan(&n)
 	return
 }
 

@@ -275,7 +275,7 @@ func (u *UI) paste() {
 
 func (u *UI) composerBar(gtx C, s core.Snapshot) D {
 	matches := u.updateMention(s)
-	return layout.Inset{Left: 16, Right: 16, Top: 4, Bottom: 14}.Layout(gtx, func(gtx C) D {
+	return layout.Inset{Left: 16 + u.gut, Right: 16 + u.gut, Top: 4, Bottom: 14}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D { return u.suggestions(gtx, s, matches) }),
 			layout.Rigid(func(gtx C) D { return u.stickerPanel(gtx, s) }),

@@ -15,6 +15,7 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -26,7 +27,45 @@ import (
 	"wa-lite/internal/store"
 )
 
-func (u *UI) sidebar(gtx C, s core.Snapshot) D {
+const railWidth = 68 // dp: the folded sidebar, one avatar wide
+
+// wide lays w out at the sidebar's full width and shows the part that fits, so
+// text is cut off by the moving edge instead of re-flowing while it folds.
+func wide(gtx C, full int, w layout.Widget) D {
+	vis := gtx.Constraints.Max.X
+	gtx.Constraints.Min.X, gtx.Constraints.Max.X = full, full
+	rec := op.Record(gtx.Ops)
+	d := w(gtx)
+	call := rec.Stop()
+	defer clip.Rect{Max: image.Pt(vis, d.Size.Y)}.Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return D{Size: image.Pt(vis, d.Size.Y)}
+}
+
+// folding shows w while the sidebar is open and takes its height away as it folds.
+func folding(gtx C, full int, t float32, w layout.Widget) D {
+	if t >= 1 {
+		return D{}
+	}
+	rec := op.Record(gtx.Ops)
+	d := wide(gtx, full, w)
+	call := rec.Stop()
+	if d.Size.Y == 0 {
+		return d
+	}
+	d.Size.Y = int(float32(d.Size.Y)*(1-t) + .5)
+	defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
+	if t > 0 {
+		defer paint.PushOpacity(gtx.Ops, max(1-2*t, 0)).Pop()
+	}
+	call.Add(gtx.Ops)
+	return d
+}
+
+// sidebar is the chat list. full is its open width; t runs from 0 (open) to 1
+// (folded to a rail). Both ends are the same layout: avatars and icons keep
+// their place, words fade and go under the edge.
+func (u *UI) sidebar(gtx C, s core.Snapshot, full int, t float32) D {
 	for {
 		if _, ok := u.search.Update(gtx); !ok {
 			break
@@ -35,8 +74,11 @@ func (u *UI) sidebar(gtx C, s core.Snapshot) D {
 	if u.sbToggle.Clicked(gtx) {
 		u.toggleSidebar()
 	}
+	if u.railFind.Clicked(gtx) {
+		u.findChat(gtx)
+	}
 	if u.collapsed {
-		return u.sidebarRail(gtx, s)
+		u.chatPick = nil
 	}
 	if u.archBack.Clicked(gtx) {
 		u.filter = 0
@@ -57,44 +99,32 @@ func (u *UI) sidebar(gtx C, s core.Snapshot) D {
 	showArchive := !s.ArchiveView && s.ArchivedCount > 0 && q == "" && u.filter == 0
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return u.sidebarHeader(gtx, s) }),
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Left: 12, Right: 12, Bottom: 8}.Layout(gtx, func(gtx C) D {
-				return surface(gtx, colInput, colBorder, 7, func(gtx C) D {
-					return layout.Inset{Left: 9, Right: 10, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(func(gtx C) D { return strokeIcon(gtx, 15, colFaint, icSearch) }),
-							layout.Rigid(layout.Spacer{Width: 7}.Layout),
-							layout.Flexed(1, func(gtx C) D { return u.editor(gtx, &u.search, "Ara") }),
-							layout.Rigid(func(gtx C) D {
-								if u.search.Len() > 0 {
-									return D{}
-								}
-								return u.label(10.5, "Ctrl K", colFaint, font.Medium, 1).Layout(gtx)
-							}),
-						)
-					})
-				})
-			})
+			if u.chatPick != nil {
+				return wide(gtx, full, u.chatPickBar)
+			}
+			return wide(gtx, full, func(gtx C) D { return u.sidebarHeader(gtx, s, t) })
 		}),
+		layout.Rigid(func(gtx C) D { return u.searchBox(gtx, full, t) }),
 		layout.Rigid(func(gtx C) D {
 			if s.ArchiveView {
 				return D{}
 			}
-			return u.filterBar(gtx)
+			return folding(gtx, full, t, u.filterBar)
 		}),
 		layout.Flexed(1, func(gtx C) D {
 			if len(chats) == 0 && !showArchive {
-				return layout.Inset{Top: 20, Left: 16, Right: 16}.Layout(gtx, func(gtx C) D {
-					msg := "Sohbetler telefondan yükleniyor…"
-					switch {
-					case q != "" || u.filter != 0:
-						msg = "Sonuç yok"
-					case s.ArchiveView:
-						msg = "Arşiv boş"
-					}
-					return u.label(12, msg, colFaint, font.Normal, 0).Layout(gtx)
+				return wide(gtx, full, func(gtx C) D {
+					return layout.Inset{Top: 20, Left: 16, Right: 16}.Layout(gtx, func(gtx C) D {
+						msg := "Sohbetler telefondan yükleniyor…"
+						switch {
+						case q != "" || u.filter != 0:
+							msg = "Sonuç yok"
+						case s.ArchiveView:
+							msg = "Arşiv boş"
+						}
+						return u.label(12, msg, faded(colFaint, 1-2*t), font.Normal, 0).Layout(gtx)
+					})
 				})
 			}
 			n := len(chats)
@@ -104,14 +134,15 @@ func (u *UI) sidebar(gtx C, s core.Snapshot) D {
 			d := layout.Inset{Top: 4, Bottom: 6}.Layout(gtx, func(gtx C) D {
 				ls := material.List(u.th, &u.chatList)
 				styleScroll(&ls)
+				ls.AnchorStrategy = material.Overlay // takes no width from the rows
 				return ls.Layout(gtx, n, func(gtx C, i int) D {
 					if showArchive {
 						if i == 0 {
-							return u.archiveRow(gtx, s.ArchivedCount)
+							return u.archiveRow(gtx, s.ArchivedCount, full, t)
 						}
 						i--
 					}
-					return u.chatRow(gtx, s, chats[i], chats[i].JID == s.Selected)
+					return u.chatRow(gtx, s, chats[i], chats[i].JID == s.Selected, full, t)
 				})
 			})
 			// paging: fetch the next page when the end comes into view
@@ -120,8 +151,47 @@ func (u *UI) sidebar(gtx C, s core.Snapshot) D {
 			}
 			return d
 		}),
-		layout.Rigid(func(gtx C) D { return u.updateBar(gtx, s) }),
+		layout.Rigid(func(gtx C) D { return folding(gtx, full, t, func(gtx C) D { return u.updateBar(gtx, s) }) }),
 	)
+}
+
+// searchBox narrows with the sidebar until only its magnifier is left; a click
+// there opens the sidebar again.
+func (u *UI) searchBox(gtx C, full int, t float32) D {
+	return layout.Inset{Left: 12, Right: 12, Bottom: 8}.Layout(gtx, func(gtx C) D {
+		inner := full - gtx.Dp(24)
+		box := func(gtx C) D {
+			return surface(gtx, colInput, colBorder, 7, func(gtx C) D {
+				return wide(gtx, inner, func(gtx C) D {
+					left := unit.Dp(lerp(9, (railWidth-24-15)/2.0, t))
+					return layout.Inset{Left: left, Right: 10, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx C) D { return strokeIcon(gtx, 15, colFaint, icSearch) }),
+							layout.Rigid(layout.Spacer{Width: 14}.Layout),
+							layout.Flexed(1, func(gtx C) D {
+								if t > 0 { // keep the line's height without the text showing in the rail
+									defer paint.PushOpacity(gtx.Ops, max(1-2*t, 0)).Pop()
+								}
+								return u.editor(gtx, &u.search, "Ara")
+							}),
+							layout.Rigid(func(gtx C) D {
+								if u.search.Len() > 0 {
+									return D{}
+								}
+								return u.label(10.5, "Ctrl K", faded(colFaint, 1-2*t), font.Medium, 1).Layout(gtx)
+							}),
+						)
+					})
+				})
+			})
+		}
+		if !u.collapsed {
+			return box(gtx)
+		}
+		d := box(gtx)
+		u.railFind.Layout(gtx, func(gtx C) D { return D{Size: d.Size} })
+		return d
+	})
 }
 
 // updateBar offers a downloaded new release at the foot of the sidebar.
@@ -222,92 +292,26 @@ func (u *UI) filterBar(gtx C) D {
 }
 
 // archiveRow opens the archive from the top of the list.
-func (u *UI) archiveRow(gtx C, n int) D {
+func (u *UI) archiveRow(gtx C, n, full int, t float32) D {
 	cl := &u.archOpen
 	return layout.Inset{Left: 6, Right: 6, Top: 1, Bottom: 1}.Layout(gtx, func(gtx C) D {
+		inner := full - gtx.Dp(12)
 		return cl.Layout(gtx, func(gtx C) D {
-			bg := color.NRGBA{}
-			bg = hoverBg(gtx, cl, bg, colHover, colSel)
-			return withBg(gtx, bg, 7, func(gtx C) D {
-				return layout.Inset{Left: 8, Right: 12, Top: 9, Bottom: 9}.Layout(gtx, func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D {
-							return layout.Inset{Left: 6, Right: 6}.Layout(gtx, func(gtx C) D {
-								return strokeIcon(gtx, 20, colMuted, icArchive)
-							})
-						}),
-						layout.Rigid(layout.Spacer{Width: 10}.Layout),
-						layout.Flexed(1, u.label(13, "Arşivlenenler", colSoft, font.Medium, 1).Layout),
-						layout.Rigid(u.label(11.5, strconv.Itoa(n), colFaint, font.Medium, 1).Layout),
-					)
+			return withBg(gtx, hoverBg(gtx, cl, color.NRGBA{}, colHover, colSel), 7, func(gtx C) D {
+				return wide(gtx, inner, func(gtx C) D {
+					left := unit.Dp(lerp(17, 18, t)) // centred on the avatars below
+					return layout.Inset{Left: left, Right: 12, Top: 9, Bottom: 9}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx C) D { return strokeIcon(gtx, 20, colMuted, icArchive) }),
+							layout.Rigid(layout.Spacer{Width: 19}.Layout),
+							layout.Flexed(1, u.label(13, "Arşivlenenler", faded(colSoft, 1-2*t), font.Medium, 1).Layout),
+							layout.Rigid(u.label(11.5, strconv.Itoa(n), faded(colFaint, 1-2*t), font.Medium, 1).Layout),
+						)
+					})
 				})
 			})
 		})
 	})
-}
-
-// sidebarRail is the collapsed sidebar: only avatars.
-func (u *UI) sidebarRail(gtx C, s core.Snapshot) D {
-	chats := s.Chats
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Top: 12, Bottom: 10}.Layout(gtx, func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return layout.Center.Layout(gtx, func(gtx C) D {
-					return u.iconButton(gtx, &u.sbToggle, icSidebar, 32, colMuted, colHover)
-				})
-			})
-		}),
-		layout.Flexed(1, func(gtx C) D {
-			ls := material.List(u.th, &u.chatList)
-			styleScroll(&ls)
-			d := ls.Layout(gtx, len(chats), func(gtx C, i int) D {
-				c := chats[i]
-				cl := u.rowClicks.get(c.JID)
-				if cl.Clicked(gtx) && c.JID != s.Selected {
-					u.a.SelectChat(c.JID)
-				}
-				sel := c.JID == s.Selected
-				return layout.Inset{Left: 8, Right: 8, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					d := cl.Layout(gtx, func(gtx C) D {
-						bg := color.NRGBA{}
-						switch {
-						case sel:
-							bg = colSel
-						default:
-							bg = hoverBg(gtx, cl, bg, colHover, colSel)
-						}
-						return withBg(gtx, bg, 9, func(gtx C) D {
-							gtx.Constraints.Min.X = gtx.Constraints.Max.X
-							return layout.Inset{Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-								return layout.Center.Layout(gtx, func(gtx C) D {
-									return layout.Stack{Alignment: layout.NE}.Layout(gtx,
-										layout.Stacked(func(gtx C) D { return u.avatar(gtx, s, c.JID, c.Name, 38) }),
-										layout.Stacked(func(gtx C) D {
-											if c.Unread == 0 {
-												return D{}
-											}
-											return surface(gtx, colAccent, colSurface, 5, func(gtx C) D {
-												return dot(gtx, colAccent, 9)
-											})
-										}),
-									)
-								})
-							})
-						})
-					})
-					u.watchChat(gtx, c, d.Size)
-					return d
-				})
-			})
-			if p := u.chatList.Position; s.ChatsMore && p.First+p.Count >= len(chats)-8 {
-				u.loadMoreChats(false)
-			}
-			return d
-		}),
-	)
 }
 
 func toggleFile() string { return filepath.Join(core.DataDir(), "sidebar-collapsed") }
@@ -321,34 +325,54 @@ func loadCollapsed() bool {
 func (u *UI) toggleSidebar() {
 	u.collapsed = !u.collapsed
 	if u.collapsed {
+		u.filter = 0 // the rail cannot show that some chats are left out
+		u.search.SetText("")
 		os.WriteFile(toggleFile(), nil, 0o600)
 	} else {
 		os.Remove(toggleFile())
 	}
 }
 
-// shortcuts handles window-wide keys: Ctrl+B folds the sidebar, Ctrl+K searches.
+// shortcuts handles window-wide keys: Ctrl+B folds the sidebar, Ctrl+K
+// searches, Ctrl+plus/minus/0 change the size of everything.
 func (u *UI) shortcuts(gtx C) {
 	for _, tag := range []event.Tag{&u.composer, &u.search} {
 		for {
 			ev, ok := gtx.Event(
 				key.Filter{Focus: tag, Name: "B", Required: key.ModShortcut},
 				key.Filter{Focus: tag, Name: "K", Required: key.ModShortcut},
+				key.Filter{Focus: tag, Name: "+", Required: key.ModShortcut, Optional: key.ModShift},
+				key.Filter{Focus: tag, Name: "=", Required: key.ModShortcut, Optional: key.ModShift},
+				key.Filter{Focus: tag, Name: "-", Required: key.ModShortcut},
+				key.Filter{Focus: tag, Name: "0", Required: key.ModShortcut},
 			)
 			if !ok {
 				break
 			}
 			if e, ok := ev.(key.Event); ok && e.State == key.Press {
-				if e.Name == "B" {
+				switch e.Name {
+				case "B":
 					u.toggleSidebar()
-				} else {
-					u.collapsed = false
-					os.Remove(toggleFile())
-					gtx.Execute(key.FocusCmd{Tag: &u.search})
+				case "+", "=":
+					u.setZoom(u.zoom + .1)
+				case "-":
+					u.setZoom(u.zoom - .1)
+				case "0":
+					u.setZoom(1)
+				default:
+					u.findChat(gtx)
 				}
 			}
 		}
 	}
+}
+
+// findChat opens the sidebar and puts the cursor in the search box.
+func (u *UI) findChat(gtx C) {
+	if u.collapsed {
+		u.toggleSidebar()
+	}
+	gtx.Execute(key.FocusCmd{Tag: &u.search})
 }
 
 func (u *UI) loadMoreChats(all bool) {
@@ -361,8 +385,8 @@ func (u *UI) loadMoreChats(all bool) {
 	}()
 }
 
-func (u *UI) sidebarHeader(gtx C, s core.Snapshot) D {
-	return layout.Inset{Left: 10, Right: 14, Top: 10, Bottom: 8}.Layout(gtx, func(gtx C) D {
+func (u *UI) sidebarHeader(gtx C, s core.Snapshot, t float32) D {
+	return layout.Inset{Left: unit.Dp(lerp(10, (railWidth-30)/2.0, t)), Right: 14, Top: 10, Bottom: 8}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
 				if s.ArchiveView {
@@ -372,77 +396,92 @@ func (u *UI) sidebarHeader(gtx C, s core.Snapshot) D {
 			}),
 			layout.Rigid(layout.Spacer{Width: 6}.Layout),
 			layout.Flexed(1, func(gtx C) D {
-				t := "Sohbetler"
+				name := "Sohbetler"
 				if s.ArchiveView {
-					t = "Arşiv"
+					name = "Arşiv"
 				}
-				return u.label(13.5, t, colText, font.SemiBold, 1).Layout(gtx)
+				return u.label(13.5, name, faded(colText, 1-2*t), font.SemiBold, 1).Layout(gtx)
 			}),
 			layout.Rigid(func(gtx C) D {
 				// nothing while connected; only a problem is worth showing
 				if s.Status == core.StatusOnline {
 					return D{}
 				}
-				return u.label(11, s.Status, colFaint, font.Medium, 1).Layout(gtx)
+				return u.label(11, s.Status, faded(colFaint, 1-2*t), font.Medium, 1).Layout(gtx)
 			}),
 		)
 	})
 }
 
-func (u *UI) chatRow(gtx C, s core.Snapshot, c store.Chat, selected bool) D {
+func (u *UI) chatRow(gtx C, s core.Snapshot, c store.Chat, selected bool, full int, t float32) D {
+	words := 1 - 2*t // how visible the text is
 	cl := u.rowClicks.get(c.JID)
 	dragging := u.ctx.pdLive && u.ctx.pdKey == c.JID
-	if cl.Clicked(gtx) && !selected && !dragging && gtx.Now.Sub(u.ctx.pdEnd) > 400*time.Millisecond {
-		u.a.SelectChat(c.JID)
+	_, ticked := u.chatPick[c.JID]
+	if cl.Clicked(gtx) && !dragging && gtx.Now.Sub(u.ctx.pdEnd) > 400*time.Millisecond {
+		if u.chatPick != nil {
+			u.toggleChatPick(c)
+			ticked = !ticked
+			gtx.Execute(op.InvalidateCmd{}) // the count above is drawn already
+		} else if !selected {
+			u.a.SelectChat(c.JID)
+		}
 	}
 	return layout.Inset{Left: 6, Right: 6, Top: 1, Bottom: 1}.Layout(gtx, func(gtx C) D {
+		inner := full - gtx.Dp(12)
 		d := cl.Layout(gtx, func(gtx C) D {
 			bg := color.NRGBA{}
 			switch {
 			case dragging:
 				bg = colSel
-			case selected:
+			case ticked, selected && u.chatPick == nil:
 				bg = colSel
 			default:
 				bg = hoverBg(gtx, cl, bg, colHover, colSel)
 			}
-			return withBg(gtx, bg, 6, func(gtx C) D {
-				return layout.Inset{Left: 8, Right: 10, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			row := func(gtx C) D {
+				return layout.Inset{Left: unit.Dp(lerp(8, 9, t)), Right: 10, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
 					nameW, prevCol := font.Medium, colMuted
 					if c.Unread > 0 {
 						nameW, prevCol = font.SemiBold, colSoft
 					}
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return u.avatar(gtx, s, c.JID, c.Name, 36) }),
+						layout.Rigid(func(gtx C) D {
+							if u.chatPick == nil {
+								return D{}
+							}
+							return layout.Inset{Right: 8}.Layout(gtx, func(gtx C) D { return tickBox(gtx, ticked) })
+						}),
+						layout.Rigid(func(gtx C) D { return u.rowAvatar(gtx, s, c, t) }),
 						layout.Rigid(layout.Spacer{Width: 10}.Layout),
 						layout.Flexed(1, func(gtx C) D {
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx C) D {
 									return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-										layout.Flexed(1, u.label(13, c.Name, colText, nameW, 1).Layout),
+										layout.Flexed(1, u.label(13, c.Name, faded(colText, words), nameW, 1).Layout),
 										layout.Rigid(layout.Spacer{Width: 8}.Layout),
 										layout.Rigid(func(gtx C) D {
 											if !c.Pinned {
 												return D{}
 											}
-											return layout.Inset{Right: 5}.Layout(gtx, func(gtx C) D { return strokeIcon(gtx, 12, colMuted, icPin) })
+											return layout.Inset{Right: 5}.Layout(gtx, func(gtx C) D { return strokeIcon(gtx, 12, faded(colMuted, words), icPin) })
 										}),
-										layout.Rigid(u.label(11, listTime(c.LastTS), colFaint, font.Normal, 1).Layout),
+										layout.Rigid(u.label(11, listTime(c.LastTS), faded(colFaint, words), font.Normal, 1).Layout),
 									)
 								}),
 								layout.Rigid(layout.Spacer{Height: 3}.Layout),
 								layout.Rigid(func(gtx C) D {
 									return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-										layout.Flexed(1, u.label(12, oneLine(c.LastText), prevCol, font.Normal, 1).Layout),
-										layout.Rigid(func(gtx C) D { return u.unreadBadge(gtx, c.Unread) }),
+										layout.Flexed(1, u.label(12, oneLine(c.LastText), faded(prevCol, words), font.Normal, 1).Layout),
+										layout.Rigid(func(gtx C) D { return u.unreadBadge(gtx, c.Unread, words) }),
 									)
 								}),
 							)
 						}),
 					)
 				})
-			})
+			}
+			return withBg(gtx, bg, unit.Dp(lerp(6, 9, t)), func(gtx C) D { return wide(gtx, inner, row) })
 		})
 		u.watchChat(gtx, c, d.Size)
 		if dragging {
@@ -467,14 +506,33 @@ func (u *UI) dropLine(gtx C, rowH int) {
 	t()
 }
 
-func (u *UI) unreadBadge(gtx C, n int) D {
+// rowAvatar is the avatar of a chat row. In the rail, where the count has gone
+// under the edge, a dot on it says there is something unread.
+func (u *UI) rowAvatar(gtx C, s core.Snapshot, c store.Chat, t float32) D {
+	d := u.avatar(gtx, s, c.JID, c.Name, 38)
+	if c.Unread > 0 && t > .3 {
+		k := (t - .3) / .7
+		r, ring := float32(gtx.Dp(5))*k, float32(gtx.Dp(2))*k
+		at := image.Pt(d.Size.X-gtx.Dp(5), gtx.Dp(5))
+		disc := func(r float32, col color.NRGBA) {
+			p := int(r + .5)
+			b := image.Rect(at.X-p, at.Y-p, at.X+p, at.Y+p)
+			paint.FillShape(gtx.Ops, col, clip.Ellipse(b).Op(gtx.Ops))
+		}
+		disc(r+ring, colSurface)
+		disc(r, colAccent)
+	}
+	return d
+}
+
+func (u *UI) unreadBadge(gtx C, n int, alpha float32) D {
 	if n == 0 {
 		return D{}
 	}
 	return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D {
-		return withBg(gtx, colAccent, 8, func(gtx C) D {
+		return withBg(gtx, faded(colAccent, alpha), 8, func(gtx C) D {
 			return layout.Inset{Left: 6, Right: 6, Top: 1, Bottom: 1}.Layout(gtx,
-				u.label(10.5, strconv.Itoa(n), colWhite, font.SemiBold, 1).Layout)
+				u.label(10.5, strconv.Itoa(n), faded(colWhite, alpha), font.SemiBold, 1).Layout)
 		})
 	})
 }

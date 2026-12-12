@@ -8,6 +8,7 @@ import (
 
 var (
 	procShellNotifyIcon = shell32.NewProc("Shell_NotifyIconW")
+	procRegisterMessage = user32.NewProc("RegisterWindowMessageW")
 	procShowWindow      = user32.NewProc("ShowWindow")
 	procSetForeground   = user32.NewProc("SetForegroundWindow")
 	procCreatePopupMenu = user32.NewProc("CreatePopupMenu")
@@ -24,6 +25,17 @@ const (
 	wmTray    = 0x8001 // WM_APP+1: tray icon events
 	wmRestore = 0x8002 // WM_APP+2: another launch asks us to come forward
 )
+
+// Messages the shell broadcasts; their numbers are assigned at run time.
+var msgButtonCreated, msgTaskbarCreated uintptr = ^uintptr(0), ^uintptr(0)
+
+func registerMessage(name string) uintptr {
+	n, _, _ := procRegisterMessage.Call(uintptr(unsafe.Pointer(&utf16z(name)[0])))
+	if n == 0 {
+		return ^uintptr(0)
+	}
+	return n
+}
 
 type notifyIconData struct {
 	cbSize           uint32
@@ -49,6 +61,9 @@ type trayState struct {
 	onHide  func()
 	onQuit  func()
 	quitNow bool
+
+	tip           string
+	plain, dotted uintptr // icons without and with the unread dot
 }
 
 var tray trayState
@@ -59,11 +74,32 @@ var tray trayState
 // onQuit does the clean shutdown. Needs EnableFileDrop's window hook (it is the
 // same one) and, like it, must not be called from the window's own event loop.
 func EnableTray(hwnd uintptr, src IconSource, tip string, onHide, onQuit func()) {
+	msgButtonCreated = registerMessage("TaskbarButtonCreated")
+	msgTaskbarCreated = registerMessage("TaskbarCreated")
 	tray = trayState{on: true, hwnd: hwnd, onHide: onHide, onQuit: onQuit}
-	nid := notifyIconData{cbSize: uint32(unsafe.Sizeof(notifyIconData{})), hWnd: hwnd, uID: 1,
-		uFlags: 1 | 2 | 4, uCallbackMessage: wmTray, hIcon: hicon(src, 16)}
-	copy(nid.szTip[:], utf16z(tip))
+	tray.tip, tray.plain, tray.dotted = tip, hicon(src, 16), dotIcon(src)
+	addTray()
+	applyBadge() // adds the dot if there are unread chats already
+}
+
+func addTray() {
+	nid := notifyIconData{cbSize: uint32(unsafe.Sizeof(notifyIconData{})), hWnd: tray.hwnd, uID: 1,
+		uFlags: 1 | 2 | 4, uCallbackMessage: wmTray, hIcon: tray.plain}
+	copy(nid.szTip[:], utf16z(tray.tip))
 	procShellNotifyIcon.Call(0, uintptr(unsafe.Pointer(&nid))) // NIM_ADD
+}
+
+// setTrayDot switches the tray icon between the plain one and the one with a
+// red dot.
+func setTrayDot(on bool) {
+	if !tray.on || tray.plain == 0 || tray.dotted == 0 {
+		return
+	}
+	nid := notifyIconData{cbSize: uint32(unsafe.Sizeof(notifyIconData{})), hWnd: tray.hwnd, uID: 1, uFlags: 2, hIcon: tray.plain}
+	if on {
+		nid.hIcon = tray.dotted
+	}
+	procShellNotifyIcon.Call(1, uintptr(unsafe.Pointer(&nid))) // NIM_MODIFY
 }
 
 func showWindow(hwnd uintptr) {
@@ -120,6 +156,13 @@ func handleShell(h, msg, wp, lp uintptr) (uintptr, bool) {
 		return 0, false
 	}
 	switch msg {
+	case msgButtonCreated:
+		applyBadge()
+		return 0, false
+	case msgTaskbarCreated: // Explorer restarted and forgot our icon
+		addTray()
+		applyBadge()
+		return 0, false
 	case wmClose:
 		if tray.quitNow {
 			return 0, false

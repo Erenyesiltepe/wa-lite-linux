@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
+	"wa-lite/internal/platform/win32"
 	"wa-lite/internal/store"
 )
 
@@ -31,6 +32,12 @@ func (a *App) handleMessage(evt *events.Message, live bool) {
 			return
 		}
 		a.refresh(chat)
+		return
+	}
+	if evt.Message.GetReactionMessage() != nil || evt.Message.GetEncReactionMessage() != nil {
+		if chat := a.handleReaction(cli, evt); chat != "" {
+			a.refresh(chat)
+		}
 		return
 	}
 	m, ok := a.toMsg(cli, evt, live)
@@ -89,6 +96,10 @@ func (a *App) handleHistory(evt *events.HistorySync) {
 			if m, ok := a.toMsg(cli, evt, false); ok && store.Insert(tx, m) {
 				found = true
 			}
+			for _, r := range hm.GetMessage().GetReactions() {
+				who := a.reactor(cli, r.GetKey(), raw)
+				store.PutReaction(tx, chat.String(), evt.Info.ID, who, r.GetText(), r.GetSenderTimestampMS())
+			}
 		}
 		if found {
 			store.SetUnread(tx, chat.String(), int(conv.GetUnreadCount()))
@@ -119,10 +130,15 @@ func (a *App) insertViewOnce(info types.MessageInfo) {
 }
 
 func (a *App) handleReceipt(v *events.Receipt) {
-	if v.Type == types.ReceiptTypeSender || v.Type == types.ReceiptTypeReadSelf {
+	if v.Type == types.ReceiptTypeSender {
 		return
 	}
 	chat := a.norm(a.client(), v.Chat)
+	if v.Type == types.ReceiptTypeReadSelf || v.IsFromMe && v.Type == types.ReceiptTypeRead {
+		a.db.ReadUpTo(chat.String(), v.MessageIDs) // read on the phone
+		a.reloadChats()
+		return
+	}
 	level := store.AckDelivered
 	switch v.Type {
 	case types.ReceiptTypeRead, types.ReceiptTypePlayed:
@@ -167,8 +183,10 @@ func (a *App) reloadChats() {
 			c.LastText = a.resolveName(c.LastFrom) + ": " + c.LastText
 		}
 	}
-	unread, nArch := a.db.TotalUnread(), a.db.ArchivedCount()
-	a.set(func() { a.chats, a.chatsMore, a.unread, a.archCount = chats, more, unread, nArch })
+	unread, nArch := a.db.UnreadChats(), a.db.ArchivedCount()
+	a.set(func() { a.chats, a.chatsMore, a.archCount = chats, more, nArch })
+	// Set from here, not while drawing: a minimized or hidden window draws nothing.
+	win32.SetBadge(unread)
 }
 
 // LoadMoreChats extends the sidebar by one page; call when the list nears its end.

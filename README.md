@@ -24,20 +24,24 @@ About 75 MB of wa-lite's footprint is the GPU driver; the app itself is ~30 MB.
 - Links as a companion device via QR code, like WhatsApp Web
 - Chat list with search, unread counts, profile pictures
 - Text messages, clickable links, copyable text
-- Drag across several messages to select them; **Ctrl+C** copies them as `[time] name: text` lines
+- Select messages by dragging across them or with **Seç** in their menu, then copy (**Ctrl+C**) or delete (**Del**) them together; chats can be selected and deleted the same way
+- Deleting a message or chat here deletes it on the phone, and the other way round
+- Emoji reactions: the smiley beside a message, or its right-click menu
 - @mentions in groups: type `@` to pick a member; mentions in received messages show names
 - Photos (inline + full-size viewer), videos (open in your player), files, voice notes
 - Send photos, videos and files: drag them onto the window, pick them, or **Ctrl+V** to paste screenshots, images and copied files
 - Download any media to your Downloads folder
-- Stickers, including the first frame of animated ones (stored once per sticker); received stickers join your tray only when you pick **Çıkartmalarıma ekle**, and stickers you star on the phone sync in
+- Stickers: animated ones play (a few rounds, then again on a click) and the ones with sound play it on a click. The tray holds those you save with **Çıkartmalarıma ekle**, star on the phone, or sent lately from any device
 - Delivery and read ticks, online / last seen, "typing…" under the conversation
 - Chats and messages load page by page as you scroll
 - Dark, minimal interface with a dark native title bar; the sidebar folds with **Ctrl+B**
+- Text and controls grow with the window; **Ctrl+plus**, **Ctrl+minus** and **Ctrl+0** adjust the size
+- Taskbar badge with the number of unread chats, also while minimized; a red dot on the tray icon
 - Closing the window keeps wa-lite running in the notification area; **Çık** in its menu quits, and launching it again brings the window back
 - Starts with Windows, hidden in the notification area (toggle **Windows ile başlat** in its menu)
 - Updates itself: new releases are checked at start and every 6 hours and downloaded in the background; **Güncelle** at the foot of the chat list installs one and restarts
 
-Not supported: calls, status/stories, polls, reactions, sending stickers.
+Not supported: calls, status/stories, polls, Lottie (vector) stickers.
 View-once media is not delivered to linked devices by WhatsApp, so it shows as a placeholder.
 
 ## Download
@@ -68,7 +72,8 @@ cmd/wa-lite/            entry point: logging, window, wiring
 internal/app/           core: WhatsApp session, events, paging, sending, media, presence
 internal/store/         SQLite message cache (chats, messages, names, avatars)
 internal/ui/            Gio views: sidebar, chat, bubbles, composer, viewer
-internal/imaging/       WebP (incl. animated first frame), clipboard bitmaps, scaling
+internal/audio/         plays the Opus sound of stickers
+internal/imaging/       WebP (incl. animation), clipboard bitmaps, scaling
 internal/platform/win32 title bar colours, window icon, file dialog, clipboard, shell
 internal/diag/          whatsmeow log adapter, opt-in memory/frame probe (WALITE_MEMLOG=1)
 assets/                 embedded fonts and icons

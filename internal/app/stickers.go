@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 
+	"wa-lite/internal/audio"
 	"wa-lite/internal/imaging"
 	"wa-lite/internal/store"
 )
@@ -111,23 +113,169 @@ func (a *App) SendSticker(chat, path string, reply *Reply) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	up, err := cli.Upload(ctx, data, whatsmeow.MediaImage)
+	st, err := a.stickerMessage(ctx, cli, path, data, w, h)
 	if err != nil {
 		a.finishSend(chat, id, fmt.Errorf("yükleme: %w", err))
 		return
+	}
+	if reply != nil {
+		st.ContextInfo = &waE2E.ContextInfo{StanzaID: &reply.ID, Participant: &reply.SenderRaw}
+	}
+	msg := &waE2E.Message{StickerMessage: st}
+	a.db.SetRaw(chat, id, rawMedia(msg))
+	if n := stickerSeconds(st); n > 0 {
+		a.db.SetSound(chat, id, n)
+		a.refresh(chat)
+	}
+	_, err = cli.SendMessage(context.Background(), to, msg, whatsmeow.SendRequestExtra{ID: id})
+	a.finishSend(chat, id, err)
+	if err == nil {
+		a.loadSentStickers()
+	}
+}
+
+// stickerMessage uploads a sticker, together with its sound when it has one.
+func (a *App) stickerMessage(ctx context.Context, cli *whatsmeow.Client, path string, data []byte, w, h int) (*waE2E.StickerMessage, error) {
+	up, err := cli.Upload(ctx, data, whatsmeow.MediaImage)
+	if err != nil {
+		return nil, err
 	}
 	st := &waE2E.StickerMessage{Mimetype: proto.String("image/webp"),
 		URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey, FileEncSHA256: up.FileEncSHA256,
 		FileSHA256: up.FileSHA256, FileLength: &up.FileLength,
 		Width: proto.Uint32(uint32(w)), Height: proto.Uint32(uint32(h)),
 		IsAnimated: proto.Bool(bytes.Contains(data[:min(len(data), 4096)], []byte("ANIM")))}
-	if reply != nil {
-		st.ContextInfo = &waE2E.ContextInfo{StanzaID: &reply.ID, Participant: &reply.SenderRaw}
+	snd, err := os.ReadFile(soundPath(up.FileSHA256))
+	if err != nil {
+		return st, nil // silent
 	}
-	msg := &waE2E.Message{StickerMessage: st}
-	a.db.SetRaw(chat, id, rawMedia(msg))
-	_, err = cli.SendMessage(context.Background(), to, msg, whatsmeow.SendRequestExtra{ID: id})
-	a.finishSend(chat, id, err)
+	au, err := cli.Upload(ctx, snd, whatsmeow.MediaAudio)
+	if err != nil {
+		return nil, err
+	}
+	st.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: &waE2E.AudioMessage{Mimetype: proto.String("audio/ogg; codecs=opus"),
+		URL: &au.URL, DirectPath: &au.DirectPath, MediaKey: au.MediaKey, FileEncSHA256: au.FileEncSHA256,
+		FileSHA256: au.FileSHA256, FileLength: &au.FileLength, Seconds: proto.Uint32(uint32(audio.Seconds(snd)))}}
+	return st, nil
+}
+
+// soundPath is where the sound of a sticker is cached, named by the hash of
+// the sticker's picture.
+func soundPath(sum []byte) string {
+	return filepath.Join(subDir(filepath.Join("media", "stickercache")), hex.EncodeToString(sum)+".ogg")
+}
+
+// stickerSound returns the cached sound of a sticker message, downloading it once.
+func (a *App) stickerSound(m store.Msg) (string, error) {
+	var msg waE2E.Message
+	if err := proto.Unmarshal(a.db.Raw(m.Chat, m.ID), &msg); err != nil {
+		return "", err
+	}
+	st := msg.GetStickerMessage()
+	if stickerSeconds(st) == 0 || len(st.GetFileSHA256()) == 0 {
+		return "", errors.New("ses yok")
+	}
+	p := soundPath(st.GetFileSHA256())
+	if fileExists(p) {
+		return p, nil
+	}
+	cli := a.client()
+	if cli == nil {
+		return "", errors.New("bağlı değil")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	b, err := cli.Download(ctx, st.GetAudioMessage())
+	if err != nil {
+		return "", err
+	}
+	return p, os.WriteFile(p, b, 0o600)
+}
+
+// PlaySticker plays the sound of a sticker; playing it again restarts it.
+func (a *App) PlaySticker(m store.Msg) {
+	if m.Snd == 0 {
+		return
+	}
+	p, err := a.stickerSound(m)
+	if err == nil {
+		err = audio.PlayOpus(p)
+	}
+	if err != nil {
+		log.Printf("sticker sound %s: %v", m.ID, err)
+		a.ShowToast("Çıkartmanın sesi açılamadı")
+	}
+}
+
+// sentStickers bounds the "recently sent" part of the tray.
+const sentStickers = 60
+
+// recentSent lists the user's newest distinct stickers: one message per file.
+func (a *App) recentSent() (msgs []store.Msg, paths []string) {
+	seen := map[string]bool{}
+	for _, m := range a.db.OwnStickers(600) {
+		p := stickerPath(m.Raw)
+		if p == "" || seen[p] || m.Mime != "image/webp" {
+			continue
+		}
+		seen[p] = true
+		msgs, paths = append(msgs, m), append(paths, p)
+		if len(msgs) == sentStickers {
+			break
+		}
+	}
+	return msgs, paths
+}
+
+// loadSentStickers publishes the sent stickers that are on disk.
+func (a *App) loadSentStickers() {
+	_, paths := a.recentSent()
+	var have []string
+	for _, p := range paths {
+		if fileExists(p) {
+			have = append(have, p)
+		}
+	}
+	a.set(func() { a.sent = have })
+}
+
+// cacheSentStickers downloads the stickers the user sent lately from any
+// device, so the tray offers the ones they really use. WhatsApp keeps files
+// for about a month; older ones are gone and skipped.
+func (a *App) cacheSentStickers() {
+	if !a.sentSync.CompareAndSwap(false, true) {
+		return
+	}
+	a.loadSentStickers()
+	msgs, paths := a.recentSent()
+	got, gone := 0, 0
+	for i, m := range msgs {
+		if fileExists(paths[i]) {
+			continue
+		}
+		if _, err := a.download(m, paths[i]); err != nil {
+			gone++
+			continue
+		}
+		got++
+	}
+	if got > 0 {
+		a.loadSentStickers()
+	}
+	log.Printf("sent stickers: %d fetched, %d no longer available", got, gone)
+}
+
+// backfillStickerSound marks the stickers stored before sounds were known.
+func (a *App) backfillStickerSound() {
+	for _, m := range a.db.AllStickers() {
+		var msg waE2E.Message
+		if proto.Unmarshal(m.Raw, &msg) != nil {
+			continue
+		}
+		if n := stickerSeconds(msg.GetStickerMessage()); n > 0 {
+			a.db.SetSound(m.Chat, m.ID, n)
+		}
+	}
 }
 
 // SaveSticker adds a received sticker to the tray, like "add to favourites".
@@ -136,6 +284,11 @@ func (a *App) SaveSticker(m store.Msg) {
 	if err != nil {
 		a.ShowToast("İndirilemedi: " + err.Error())
 		return
+	}
+	if m.Snd > 0 { // keep the sound while WhatsApp still has it
+		if _, err := a.stickerSound(m); err != nil {
+			log.Printf("sticker sound %s: %v", m.ID, err)
+		}
 	}
 	if a.AddStickers([]string{p}) > 0 {
 		a.changed()
@@ -158,7 +311,7 @@ func (a *App) syncFavoriteSticker(act *waSyncAction.StickerAction) {
 		a.changed()
 		return
 	}
-	if fileExists(dst) {
+	if fileExists(dst) || act.GetIsLottie() { // Lottie stickers are not WebP; we cannot draw them
 		return
 	}
 	stickerSlots <- struct{}{} // a full sync delivers every favourite at once
@@ -167,10 +320,25 @@ func (a *App) syncFavoriteSticker(act *waSyncAction.StickerAction) {
 	defer cancel()
 	data, err := cli.DownloadMediaWithPath(ctx, act.GetDirectPath(), act.GetFileEncSHA256(), nil, act.GetMediaKey(), whatsmeow.MediaImage, "image", true)
 	if err != nil || len(data) == 0 {
+		data = a.stickerFromChats(act.GetFileEncSHA256()) // its link expired: maybe it was also sent in a chat
+	}
+	if len(data) == 0 {
 		log.Printf("favourite sticker %x: %v", act.GetFileEncSHA256()[:min(6, len(act.GetFileEncSHA256()))], err)
 		return
 	}
 	if os.WriteFile(dst, data, 0o600) == nil {
 		a.changed()
 	}
+}
+
+// stickerFromChats finds a sticker file by its hash among the messages.
+func (a *App) stickerFromChats(encSum []byte) []byte {
+	for _, m := range a.db.StickersLike(encSum) {
+		if p, err := a.EnsureLocal(m); err == nil {
+			if b, err := os.ReadFile(p); err == nil {
+				return b
+			}
+		}
+	}
+	return nil
 }

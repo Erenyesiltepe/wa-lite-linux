@@ -13,14 +13,17 @@ import (
 )
 
 // DB is the message cache.
-type DB struct{ *sql.DB }
+type DB struct {
+	*sql.DB
+	From int // schema version found on disk, so the app can backfill after a migration
+}
 
 // Execer is satisfied by *DB and *sql.Tx, so writes can run inside a transaction.
 type Execer interface {
 	Exec(query string, args ...any) (sql.Result, error)
 }
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 const schema = `
 CREATE TABLE IF NOT EXISTS chats(
@@ -57,9 +60,18 @@ CREATE TABLE IF NOT EXISTS messages(
 	reply_id TEXT NOT NULL DEFAULT '',
 	reply_to TEXT NOT NULL DEFAULT '',
 	reply_text TEXT NOT NULL DEFAULT '',
+	snd INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY(chat, id)
 );
 CREATE INDEX IF NOT EXISTS messages_chat_ts ON messages(chat, ts);
+CREATE TABLE IF NOT EXISTS reactions(
+	chat TEXT NOT NULL,
+	msg TEXT NOT NULL,
+	sender TEXT NOT NULL,
+	emoji TEXT NOT NULL,
+	ts INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY(chat, msg, sender)
+);
 CREATE TABLE IF NOT EXISTS names(
 	jid TEXT PRIMARY KEY,
 	name TEXT NOT NULL
@@ -85,6 +97,7 @@ func Open(path string) (d *DB, reset bool, err error) {
 
 	var ver int
 	db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	from := ver
 	if ver == 2 { // v3 only adds delivery/read state
 		db.Exec(`ALTER TABLE messages ADD COLUMN ack INTEGER NOT NULL DEFAULT 0`)
 		ver = 3
@@ -102,6 +115,10 @@ func Open(path string) (d *DB, reset bool, err error) {
 	}
 	if ver == 5 { // v6 adds the order of pinned chats
 		db.Exec(`ALTER TABLE chats ADD COLUMN pin_order INTEGER NOT NULL DEFAULT 0`)
+		ver = 6
+	}
+	if ver == 6 { // v7 adds reactions (a new table) and the sound of a sticker
+		db.Exec(`ALTER TABLE messages ADD COLUMN snd INTEGER NOT NULL DEFAULT 0`)
 		ver = schemaVersion
 	}
 	if ver != schemaVersion {
@@ -115,5 +132,5 @@ func Open(path string) (d *DB, reset bool, err error) {
 		return nil, false, err
 	}
 	db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
-	return &DB{db}, reset, nil
+	return &DB{DB: db, From: from}, reset, nil
 }

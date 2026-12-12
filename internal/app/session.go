@@ -46,6 +46,9 @@ func (a *App) Start() {
 		a.set(func() { a.err = "Oturum deposu açılamadı: " + err.Error() })
 		return
 	}
+	if db.From > 0 && db.From < 7 {
+		a.backfillStickerSound()
+	}
 	a.reloadChats()
 	a.connect()
 }
@@ -118,7 +121,8 @@ func (a *App) onEvent(evt any) {
 	case *events.Connected:
 		a.set(func() { a.status = StatusOnline })
 		go a.syncGroupNames()
-		go a.syncChatFlags()
+		go a.syncAppState()
+		go a.cacheSentStickers()
 		go a.updateAvailability()
 	case *events.Disconnected, *events.StreamReplaced, *events.KeepAliveTimeout:
 		a.set(func() { a.status = StatusOffline })
@@ -138,6 +142,11 @@ func (a *App) onEvent(evt any) {
 		if len(v.Index) > 0 && v.Index[0] == appstate.IndexFavoriteSticker {
 			go a.syncFavoriteSticker(v.SyncActionValue.GetStickerAction())
 		}
+	case *events.AppStateSyncError:
+		go a.recoverAppState(v)
+	case *events.AppStateSyncComplete:
+		a.refresh("") // deletions and flags that came with the sync
+		go a.appStateSynced(v.Name)
 	case *events.Message:
 		a.handleMessage(v, true)
 	case *events.HistorySync:
@@ -154,10 +163,28 @@ func (a *App) onEvent(evt any) {
 	case *events.DeleteChat:
 		a.db.DeleteChatUpTo(a.norm(a.client(), v.JID).String(), v.Timestamp.Unix())
 		a.dropOpenChat(a.norm(a.client(), v.JID).String())
-		a.refresh("")
+		if !v.FromFullSync { // a full sync refreshes once, at its end
+			a.refresh("")
+		}
 	case *events.ClearChat:
-		a.db.DeleteChatUpTo(a.norm(a.client(), v.JID).String(), v.Timestamp.Unix())
-		a.refresh("")
+		a.db.ClearChatUpTo(a.norm(a.client(), v.JID).String(), v.Timestamp.Unix())
+		if !v.FromFullSync {
+			a.refresh("")
+		}
+	case *events.DeleteForMe:
+		chat := a.norm(a.client(), v.ChatJID).String()
+		a.db.Delete(chat, v.MessageID)
+		if !v.FromFullSync {
+			a.refresh(chat)
+		}
+	case *events.MarkChatAsRead:
+		chat := a.norm(a.client(), v.JID).String()
+		if v.Action.GetRead() && a.db.LatestTS(chat) <= max(v.Action.GetMessageRange().GetLastMessageTimestamp(), v.Timestamp.Unix()) {
+			a.db.MarkReadLocal(chat)
+			if !v.FromFullSync {
+				a.reloadChats()
+			}
+		}
 	case *events.Archive:
 		a.db.SetArchived(a.norm(a.client(), v.JID).String(), v.Action.GetArchived())
 		a.reloadChats()

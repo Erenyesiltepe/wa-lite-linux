@@ -30,8 +30,8 @@ const (
 	HexCaption     = 0x1E1F24 // native title bar
 	HexCaptionText = 0xC4C6CE
 	HexEdge        = 0x34363E // window border
-	HexBorder  = 0x1B1B1F
-	HexMuted   = 0x85878F
+	HexBorder      = 0x1B1B1F
+	HexMuted       = 0x85878F
 )
 
 var (

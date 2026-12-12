@@ -64,11 +64,21 @@ type Msg struct {
 	Mime     string
 	Local    string // file on disk, if sent from here or downloaded
 
+	Snd int // seconds of sound that come with a sticker, 0 for a silent one
+
+	Reactions []Reaction // filled by Messages
+
 	// Reply: the message this one answers (empty ReplyID when it is not a reply).
 	ReplyID   string
 	ReplyTo   string // author of the quoted message (normalized JID)
 	ReplyText string // short preview of the quoted message
 	ReplyName string // author resolved for display, not stored
+}
+
+// Reaction is one person's emoji on a message.
+type Reaction struct {
+	Sender string
+	Emoji  string
 }
 
 // Key identifies a message across chats.

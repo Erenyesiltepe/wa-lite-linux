@@ -76,6 +76,7 @@ func fillContent(m *waE2E.Message, out *store.Msg) bool {
 	if x := m.GetStickerMessage(); x != nil {
 		out.Kind = store.KindSticker
 		out.W, out.H, out.Mime = int(x.GetWidth()), int(x.GetHeight()), x.GetMimetype()
+		out.Snd = stickerSeconds(x)
 		out.Raw = rawMedia(m)
 		return true
 	}
@@ -88,6 +89,15 @@ func fillContent(m *waE2E.Message, out *store.Msg) bool {
 		return true
 	}
 	return false
+}
+
+// stickerSeconds is the length of the sound attached to a sticker, 0 if none.
+func stickerSeconds(x *waE2E.StickerMessage) int {
+	au := x.GetAudioMessage()
+	if au.GetDirectPath() == "" {
+		return 0
+	}
+	return max(int(au.GetSeconds()), 1)
 }
 
 // toMsg converts a whatsmeow message event into a cache row.

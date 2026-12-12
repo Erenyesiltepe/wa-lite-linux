@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 
 	"wa-lite/internal/store"
@@ -48,7 +50,6 @@ type App struct {
 	chats     []store.Chat
 	chatLimit int
 	chatsMore bool
-	unread    int
 	archView  bool // sidebar shows the archive
 	archCount int
 	selected  string
@@ -64,6 +65,13 @@ type App struct {
 	hwnd      uintptr
 	updateTag string // a newer release, downloaded and ready to install
 	updating  bool
+	sent      []string // sticker files the user sent lately, for the tray
+
+	sentSync atomic.Bool // sent stickers were fetched this session
+	syncMu   sync.Mutex  // one app state patch at a time
+	pendMu   sync.Mutex
+	pending  map[appstate.WAPatchName][]stateChange // changes waiting for a broken collection to recover
+	asked    map[appstate.WAPatchName]time.Time     // last recovery request
 
 	nameMu    sync.Mutex
 	nameCache map[string]string
@@ -100,7 +108,6 @@ type Snapshot struct {
 	Toast           string
 	Chats           []store.Chat
 	ChatsMore       bool
-	Unread          int // unread messages over all chats
 	ArchiveView     bool
 	ArchivedCount   int
 	Selected        string
@@ -112,6 +119,8 @@ type Snapshot struct {
 	Members         []Member
 	UpdateTag       string // set when a newer release is ready to install
 	Updating        bool
+	SentStickers    []string // sticker files the user sent lately, newest first
+	Own             string   // the user's own JID
 }
 
 // New creates the core. onChange is called (from any goroutine) when the UI should redraw.
@@ -127,6 +136,8 @@ func New(onChange func()) *App {
 		busy:      map[string]bool{},
 		presence:  map[string]*presence{},
 		members:   map[string][]Member{},
+		pending:   map[appstate.WAPatchName][]stateChange{},
+		asked:     map[appstate.WAPatchName]time.Time{},
 	}
 }
 
@@ -137,6 +148,10 @@ func (a *App) Snapshot() Snapshot {
 	busy := make(map[string]bool, len(a.busy))
 	for k, v := range a.busy {
 		busy[k] = v
+	}
+	own := ""
+	if a.cli != nil {
+		own = ownJID(a.cli)
 	}
 	var pr Presence
 	if p := a.presence[a.selected]; p != nil {
@@ -150,12 +165,13 @@ func (a *App) Snapshot() Snapshot {
 	return Snapshot{
 		Ready: a.ready, LoggedIn: a.loggedIn,
 		Status: a.status, QR: a.qr, Err: a.err, Toast: a.toast,
-		Chats: a.chats, ChatsMore: a.chatsMore, Unread: a.unread,
+		Chats: a.chats, ChatsMore: a.chatsMore,
 		ArchiveView: a.archView, ArchivedCount: a.archCount,
 		Selected: a.selected, Msgs: a.msgs, MsgsMore: a.msgsMore,
 		Attach: append([]string(nil), a.attach...), Busy: busy,
 		Presence: pr, Members: a.members[a.selected],
 		UpdateTag: a.updateTag, Updating: a.updating,
+		SentStickers: a.sent, Own: own,
 	}
 }
 

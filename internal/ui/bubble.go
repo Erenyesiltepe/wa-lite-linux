@@ -32,7 +32,11 @@ func (u *UI) msgRow(gtx C, s core.Snapshot, r row, group bool) D {
 	if r.header {
 		top = 10
 	}
-	return layout.Inset{Left: 20, Right: 20, Top: top}.Layout(gtx, func(gtx C) D {
+	left := 20 + u.gut
+	if u.picked != nil {
+		left += 30 // room for the tick
+	}
+	d := layout.Inset{Left: left, Right: 20 + u.gut, Top: top}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		withAvatar := group && !m.FromMe
 		maxW := msgMaxWidth(gtx, gtx.Constraints.Max.X, withAvatar)
@@ -51,15 +55,26 @@ func (u *UI) msgRow(gtx C, s core.Snapshot, r row, group bool) D {
 				call.Add(gtx.Ops)
 				off.Pop()
 				u.watch(gtx, m, d.Size)
-				return d
+				if len(m.Reactions) == 0 {
+					return d
+				}
+				// chips hang from the bubble's lower edge
+				y := d.Size.Y - gtx.Dp(5)
+				t := op.Offset(image.Pt(gtx.Dp(8), y)).Push(gtx.Ops)
+				cd := u.reactionChips(gtx, s, m)
+				t.Pop()
+				return D{Size: image.Pt(max(d.Size.X, cd.Size.X+gtx.Dp(8)), y+cd.Size.Y)}
 			}
 			meta := func(gtx C) D { return u.msgMeta(gtx, m) }
+			react := func(gtx C) D { return u.reactButton(gtx, m) }
 			if m.FromMe {
 				return layout.Flex{Alignment: layout.End}.Layout(gtx,
+					layout.Rigid(react), layout.Rigid(layout.Spacer{Width: 6}.Layout),
 					layout.Rigid(meta), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Rigid(bubble))
 			}
 			return layout.Flex{Alignment: layout.End}.Layout(gtx,
-				layout.Rigid(bubble), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Rigid(meta))
+				layout.Rigid(bubble), layout.Rigid(layout.Spacer{Width: 8}.Layout), layout.Rigid(meta),
+				layout.Rigid(layout.Spacer{Width: 6}.Layout), layout.Rigid(react))
 		}
 		switch {
 		case m.FromMe:
@@ -80,6 +95,10 @@ func (u *UI) msgRow(gtx C, s core.Snapshot, r row, group bool) D {
 			)
 		})
 	})
+	if u.picked == nil {
+		u.watchHover(gtx, m, d.Size)
+	}
+	return d
 }
 
 // msgMeta is the time, plus delivery ticks on own messages.
@@ -128,7 +147,7 @@ func (u *UI) bubble(gtx C, s core.Snapshot, m store.Msg, showName bool) D {
 	switch m.Kind {
 	case store.KindSticker:
 		return withName(4, func(gtx C) D {
-			return u.mediaBox(gtx, s, m, image.Pt(gtx.Dp(132), gtx.Dp(132)), false)
+			return u.mediaBox(gtx, s, m, image.Pt(gtx.Dp(150), gtx.Dp(150)), false)
 		})(gtx)
 
 	case store.KindImage, store.KindVideo:
@@ -268,9 +287,10 @@ func mediaSize(gtx C, m store.Msg, maxW int) image.Point {
 	if w <= 0 || h <= 0 {
 		w, h = 4, 3
 	}
-	bw := min(gtx.Dp(300), maxW)
+	step := gtx.Dp(24) // in steps: pictures are scaled to this size, and the pane's width may be moving
+	bw := min(gtx.Dp(330), max(maxW/step*step, step))
 	bh := bw * h / w
-	if lim := gtx.Dp(340); bh > lim {
+	if lim := gtx.Dp(380); bh > lim {
 		bh = lim
 		bw = max(bh*w/h, gtx.Dp(120))
 	}
@@ -282,8 +302,12 @@ func mediaSize(gtx C, m store.Msg, maxW int) image.Point {
 func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, rounded bool) D {
 	k := m.Key()
 	open, save := u.mediaBt.get(k), u.saveBt.get(k)
+	play := false
 	if open.Clicked(gtx) {
 		switch m.Kind {
+		case store.KindSticker:
+			play = true
+			go u.a.PlaySticker(m)
 		case store.KindImage:
 			mm := m
 			u.lb = &mm
@@ -308,6 +332,11 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 			}
 			return imaging.Fit(img, box), nil
 		})
+	}
+	if m.Kind == store.KindSticker && full.ok {
+		if f, ok := u.anim.get(k, box.X, true, play, func() (string, error) { return u.a.EnsureLocal(m) }); ok {
+			full.op = f
+		}
 	}
 	var thumb imgEntry
 	if !full.ok && len(m.Thumb) > 0 {
@@ -339,6 +368,9 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 				if m.Kind == store.KindVideo {
 					layout.Center.Layout(gtx, playBadge)
 				}
+				if m.Snd > 0 {
+					layout.SW.Layout(gtx, u.soundBadge)
+				}
 				if s.Busy[k] || (full.loading && m.Kind == store.KindImage) {
 					layout.S.Layout(gtx, func(gtx C) D { return u.pill(gtx, "İndiriliyor…") })
 				}
@@ -359,6 +391,16 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 			})
 		}),
 	)
+}
+
+// soundBadge marks a sticker that has a sound; a click plays it.
+func (u *UI) soundBadge(gtx C) D {
+	return layout.UniformInset(4).Layout(gtx, func(gtx C) D {
+		sz := image.Pt(gtx.Dp(24), gtx.Dp(24))
+		fillRR(gtx, sz, rgba(0x000000, 0xA6), 12)
+		gtx.Constraints = layout.Exact(sz)
+		return layout.Center.Layout(gtx, func(gtx C) D { return strokeIcon(gtx, 16, colWhite, icSound) })
+	})
 }
 
 func playBadge(gtx C) D {

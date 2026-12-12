@@ -10,12 +10,12 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"gioui.org/x/richtext"
 
 	core "wa-lite/internal/app"
-	"wa-lite/internal/platform/win32"
 	"wa-lite/internal/store"
 )
 
@@ -24,13 +24,15 @@ type UI struct {
 	a    *core.App
 	th   *material.Theme
 	imgs *imgCache
+	anim *anims // animated stickers
+	zoom float32
+	dlg  *dialog
 
 	// sidebar
 	chatList     widget.List
 	search       widget.Editor
 	rowClicks    clickables
 	loadingChats atomic.Bool
-	badge        int // unread count shown on the taskbar button
 
 	// open chat
 	shownChat   string
@@ -47,6 +49,20 @@ type UI struct {
 	rowsLen     int
 
 	// composer
+	picked     map[string]store.Msg // messages ticked in selection mode; nil when it is off
+	pickBt     clickables
+	pkX        widget.Clickable
+	pkCopy     widget.Clickable
+	pkDel      widget.Clickable
+	gut        unit.Dp // space beside the conversation column
+	hoverMsg   string  // message row under the pointer
+	hoverTags  map[string]*byte
+	reactBt    clickables
+	chatPick   map[string]store.Chat // chats ticked in the sidebar; nil when off
+	cpX, cpDel widget.Clickable
+	cpArch     widget.Clickable
+	cpRead     widget.Clickable
+
 	composer widget.Editor
 	attachBt widget.Clickable
 	chipX    []widget.Clickable
@@ -68,6 +84,8 @@ type UI struct {
 
 	// sidebar
 	collapsed bool
+	fold      spring // 0 open, 1 folded to the rail
+	railFind  widget.Clickable
 	filter    int // 0 all, 1 unread, 2 groups
 	sbToggle  widget.Clickable
 	archBack  widget.Clickable
@@ -76,7 +94,7 @@ type UI struct {
 
 	// stickers
 	stickerOpen bool
-	stickers    []string
+	stickers    []string // saved here or starred on the phone
 	stickBt     clickables
 	stickAdd    widget.Clickable
 	stickToggle widget.Clickable
@@ -109,7 +127,13 @@ func New(a *core.App, invalidate func()) *UI {
 		quoteBt:   clickables{},
 		stickBt:   clickables{},
 		collapsed: loadCollapsed(),
+		pickBt:    clickables{},
+		reactBt:   clickables{},
+		hoverTags: map[string]*byte{},
+		anim:      newAnims(invalidate, a.Focused),
+		zoom:      loadZoom(),
 	}
+	u.ctx.emo = clickables{}
 	u.stickList.Axis = layout.Vertical
 	u.chatList.Axis = layout.Vertical
 	u.msgList.Axis = layout.Vertical
@@ -121,17 +145,15 @@ func New(a *core.App, invalidate func()) *UI {
 
 // Layout draws one frame.
 func (u *UI) Layout(gtx C) D {
+	gtx = u.scaled(gtx)
 	u.imgs.nextFrame()
+	u.anim.nextFrame()
 	pruneFades(gtx.Now)
 	paint.Fill(gtx.Ops, colBg)
 	s := u.a.Snapshot()
 
 	if !s.Ready || !s.LoggedIn {
 		return u.login(gtx, s)
-	}
-	if s.Unread != u.badge {
-		u.badge = s.Unread
-		win32.SetBadge(u.a.Window(), s.Unread)
 	}
 	if s.Selected != "" && u.a.Focused() {
 		for _, c := range s.Chats {
@@ -141,16 +163,18 @@ func (u *UI) Layout(gtx C) D {
 		}
 	}
 
+	u.dialogKeys(gtx)
 	u.shortcuts(gtx)
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx C) D { return u.panes(gtx, s) }),
-		layout.Expanded(u.ctxLayer),
+		layout.Expanded(func(gtx C) D { return u.ctxLayer(gtx, s) }),
 		layout.Expanded(func(gtx C) D {
 			if u.lb == nil {
 				return D{}
 			}
 			return u.lightbox(gtx)
 		}),
+		layout.Expanded(u.dialogLayer),
 		layout.Expanded(func(gtx C) D { return u.toast(gtx, s.Toast) }),
 	)
 }
@@ -194,36 +218,24 @@ func (u *UI) toast(gtx C, msg string) D {
 	})
 }
 
-// panes lays out the sidebar and the chat card. Folding the sidebar slides
-// instead of jumping: its width eases between the rail and the full list, and
-// the card moves with it. The card is laid out once at the wider of the two
-// widths for the whole slide (its right edge runs off-window), so messages
-// are re-wrapped once, not on every frame of the animation.
+// panes lays out the sidebar and the chat card. Folding the sidebar moves one
+// edge: the sidebar narrows to a rail of avatars and the card takes the room.
 func (u *UI) panes(gtx C, s core.Snapshot) D {
-	full, rail := gtx.Dp(300), gtx.Dp(68)
-	t := fadeFor(gtx, &u.collapsed, u.collapsed, 180*time.Millisecond)
-	sbW := full + int(float32(rail-full)*t+0.5)
+	full, rail := sidebarWidth(gtx, gtx.Constraints.Max), gtx.Dp(railWidth)
+	t := u.fold.value(gtx, u.collapsed)
+	w := int(lerp(float32(full), float32(rail), t) + 0.5)
 	h := gtx.Constraints.Max.Y
 
 	func() {
-		defer clip.Rect{Max: image.Pt(sbW, h)}.Push(gtx.Ops).Pop()
+		defer clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops).Pop()
 		g := gtx
-		w := full // expanded content is laid out full width and revealed
-		if u.collapsed {
-			w = sbW
-		}
 		g.Constraints = layout.Exact(image.Pt(w, h))
-		u.sidebar(g, s)
+		u.sidebar(g, s, full, t)
 	}()
 
-	cardW := gtx.Constraints.Max.X - rail // during the slide: the wider layout
-	if t == 0 || t == 1 {
-		cardW = gtx.Constraints.Max.X - sbW
-	}
-	off := op.Offset(image.Pt(sbW, 0)).Push(gtx.Ops)
+	defer op.Offset(image.Pt(w, 0)).Push(gtx.Ops).Pop()
 	g := gtx
-	g.Constraints = layout.Exact(image.Pt(cardW, h))
+	g.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X-w, h))
 	layout.Inset{Right: 8, Bottom: 8}.Layout(g, func(gtx C) D { return u.card(gtx, s) })
-	off.Pop()
 	return D{Size: gtx.Constraints.Max}
 }

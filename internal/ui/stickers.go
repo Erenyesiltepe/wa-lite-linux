@@ -10,7 +10,6 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
@@ -20,9 +19,41 @@ import (
 )
 
 const (
-	stickerCell = 76 // dp, one grid cell
-	stickerPane = 232
+	stickerCell = 84 // dp, one grid cell
+	stickerHead = 26 // a section title
+	stickerPane = 330
 )
+
+// stickRow is one line of the tray: a section title or a row of stickers.
+type stickRow struct {
+	title string
+	items []string
+}
+
+// stickerRows lays out the tray: stickers saved here or starred on the phone,
+// then the ones the user sent lately from any device.
+func stickerRows(saved, sent []string, cols int) (rows []stickRow) {
+	seen := map[string]bool{}
+	add := func(title string, list []string) {
+		var fresh []string
+		for _, p := range list {
+			if n := filepath.Base(p); !seen[n] { // both places name a file by its content
+				seen[n] = true
+				fresh = append(fresh, p)
+			}
+		}
+		if len(fresh) == 0 {
+			return
+		}
+		rows = append(rows, stickRow{title: title})
+		for i := 0; i < len(fresh); i += cols {
+			rows = append(rows, stickRow{items: fresh[i:min(i+cols, len(fresh))]})
+		}
+	}
+	add("Kayıtlı ve favoriler", saved)
+	add("Son gönderdiklerin", sent)
+	return rows
+}
 
 // stickerPanel is the tray above the composer: every sticker this device
 // knows, newest first; a click sends it.
@@ -53,11 +84,19 @@ func (u *UI) stickerPanel(gtx C, s core.Snapshot) D {
 	return layout.Inset{Bottom: 6}.Layout(gtx, func(gtx C) D {
 		return surface(gtx, rgb(0x0B0B0D), rgb(0x232327), 10, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			cols := max(gtx.Constraints.Max.X/gtx.Dp(stickerCell), 1)
-			rows := max((len(u.stickers)+cols-1)/cols, 1)
-			h := min(gtx.Dp(unit.Dp(40+rows*stickerCell+8)), gtx.Dp(stickerPane))
-			if len(u.stickers) == 0 {
-				h = gtx.Dp(110)
+			cols := max((gtx.Constraints.Max.X-gtx.Dp(22))/gtx.Dp(stickerCell), 1) // 22: insets and scroll bar
+			rows := stickerRows(u.stickers, s.SentStickers, cols)
+			h := gtx.Dp(110)
+			if len(rows) > 0 {
+				h = gtx.Dp(46)
+				for _, r := range rows {
+					if r.title != "" {
+						h += gtx.Dp(stickerHead)
+					} else {
+						h += gtx.Dp(stickerCell)
+					}
+				}
+				h = min(h, gtx.Dp(stickerPane))
 			}
 			gtx.Constraints.Max.Y, gtx.Constraints.Min.Y = h, h
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -69,34 +108,33 @@ func (u *UI) stickerPanel(gtx C, s core.Snapshot) D {
 						)
 					})
 				}),
-				layout.Flexed(1, func(gtx C) D { return u.stickerGrid(gtx, s) }),
+				layout.Flexed(1, func(gtx C) D { return u.stickerGrid(gtx, s, rows) }),
 			)
 		})
 	})
 }
 
-func (u *UI) stickerGrid(gtx C, s core.Snapshot) D {
-	if len(u.stickers) == 0 {
+func (u *UI) stickerGrid(gtx C, s core.Snapshot, rows []stickRow) D {
+	if len(rows) == 0 {
 		return layout.Center.Layout(gtx, func(gtx C) D {
 			gtx.Constraints.Max.X = gtx.Dp(300)
-			return u.label(12, "Henüz çıkartma yok. Sohbetlerde gördüğün çıkartmalar burada birikir; ayrıca + ile .webp ekleyebilirsin.",
+			return u.label(12, "Henüz çıkartma yok. Bir çıkartmaya sağ tıklayıp ekleyebilir ya da + ile .webp seçebilirsin.",
 				colFaint, font.Normal, 0).Layout(gtx)
 		})
 	}
 	cell := gtx.Dp(stickerCell)
-	cols := max(gtx.Constraints.Max.X/cell, 1)
-	rows := (len(u.stickers) + cols - 1) / cols
 	ls := material.List(u.th, &u.stickList)
 	styleScroll(&ls)
 	return layout.Inset{Left: 6, Right: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-		return ls.Layout(gtx, rows, func(gtx C, r int) D {
+		return ls.Layout(gtx, len(rows), func(gtx C, r int) D {
+			if t := rows[r].title; t != "" {
+				gtx.Constraints.Min.Y = gtx.Dp(stickerHead)
+				return layout.W.Layout(gtx, func(gtx C) D {
+					return layout.Inset{Left: 8}.Layout(gtx, u.label(11, t, colFaint, font.Medium, 1).Layout)
+				})
+			}
 			var kids []layout.FlexChild
-			for c := 0; c < cols; c++ {
-				i := r*cols + c
-				if i >= len(u.stickers) {
-					break
-				}
-				p := u.stickers[i]
+			for _, p := range rows[r].items {
 				kids = append(kids, layout.Rigid(func(gtx C) D { return u.stickerCellView(gtx, s, p, cell) }))
 			}
 			return layout.Flex{}.Layout(gtx, kids...)
@@ -121,6 +159,11 @@ func (u *UI) stickerCellView(gtx C, s core.Snapshot, path string, cell int) D {
 		}
 		return imaging.Fit(img, image.Pt(px, px)), nil
 	})
+	if e.ok && cl.Hovered() { // the one under the pointer moves
+		if f, ok := u.anim.get("s:"+path, px, true, false, func() (string, error) { return path, nil }); ok {
+			e.op = f
+		}
+	}
 	return cl.Layout(gtx, func(gtx C) D {
 		gtx.Constraints = layout.Exact(box)
 		if bg := hoverBg(gtx, cl, color.NRGBA{}, colSel, colBorder); bg.A > 0 {
