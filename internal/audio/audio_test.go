@@ -48,3 +48,22 @@ func TestPlayStops(t *testing.T) {
 	}
 	win32.PlayPCM(make([]int16, rate/5), rate, 1, nil)
 }
+
+func TestStopEndsClip(t *testing.T) {
+	dir := filepath.Join(os.Getenv("APPDATA"), "wa-lite", "media", "stickercache")
+	files, _ := filepath.Glob(filepath.Join(dir, "*.ogg"))
+	if len(files) == 0 {
+		t.Skip("no clips on disk")
+	}
+	done := make(chan struct{})
+	if err := PlayOpus(files[0], func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	Stop() // at once, so it is not heard
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("still playing after Stop")
+	}
+	Stop() // nothing playing: no panic
+}

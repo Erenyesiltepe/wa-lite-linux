@@ -65,6 +65,8 @@ type App struct {
 	hwnd      uintptr
 	updateTag string // a newer release, downloaded and ready to install
 	updating  bool
+	sounding  string   // key of the sticker whose sound is on
+	soundTurn int      // counts plays and stops, so a finished clip does not end a newer one
 	sent      []string // sticker files the user sent lately, for the tray
 
 	sentSync atomic.Bool // sent stickers were fetched this session
@@ -119,6 +121,7 @@ type Snapshot struct {
 	Members         []Member
 	UpdateTag       string // set when a newer release is ready to install
 	Updating        bool
+	Sounding        string   // key of the sticker whose sound is on
 	SentStickers    []string // sticker files the user sent lately, newest first
 	Own             string   // the user's own JID
 }
@@ -171,7 +174,7 @@ func (a *App) Snapshot() Snapshot {
 		Attach: append([]string(nil), a.attach...), Busy: busy,
 		Presence: pr, Members: a.members[a.selected],
 		UpdateTag: a.updateTag, Updating: a.updating,
-		SentStickers: a.sent, Own: own,
+		Sounding: a.sounding, SentStickers: a.sent, Own: own,
 	}
 }
 

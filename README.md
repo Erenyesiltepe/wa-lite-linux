@@ -34,7 +34,7 @@ the few seconds it plays.
 - Photos (inline + full-size viewer), videos (open in your player), files, voice notes
 - Send photos, videos and files: drag them onto the window, pick them, or **Ctrl+V** to paste screenshots, images and copied files
 - Download any media to your Downloads folder
-- Stickers: animated ones play (a few rounds, then again on a click) and the ones with sound play it on a click. The tray holds those you save with **Çıkartmalarıma ekle**, star on the phone, or sent lately from any device
+- Stickers: animated ones play (a few rounds, then again on a click) and the ones with sound have a speaker button to turn it on and off; they are sent with their sound too. The tray holds those you save with **Çıkartmalarıma ekle**, star on the phone, or sent lately from any device
 - Delivery and read ticks, online / last seen, "typing…" under the conversation
 - Chats and messages load page by page as you scroll
 - Dark, minimal interface with a dark native title bar; the sidebar folds with **Ctrl+B**

@@ -177,6 +177,19 @@ var (
 		p.MoveTo(pt(.75*s, .27*s))
 		p.CubeTo(pt(.9*s, .4*s), pt(.9*s, .6*s), pt(.75*s, .73*s))
 	}
+	icMute iconFn = func(p *clip.Path, s float32) {
+		p.MoveTo(pt(.16*s, .4*s))
+		p.LineTo(pt(.3*s, .4*s))
+		p.LineTo(pt(.5*s, .22*s))
+		p.LineTo(pt(.5*s, .78*s))
+		p.LineTo(pt(.3*s, .6*s))
+		p.LineTo(pt(.16*s, .6*s))
+		p.Close()
+		p.MoveTo(pt(.64*s, .39*s))
+		p.LineTo(pt(.86*s, .61*s))
+		p.MoveTo(pt(.86*s, .39*s))
+		p.LineTo(pt(.64*s, .61*s))
+	}
 	icReply iconFn = func(p *clip.Path, s float32) {
 		p.MoveTo(pt(.42*s, .26*s))
 		p.LineTo(pt(.2*s, .48*s))

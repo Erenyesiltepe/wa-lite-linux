@@ -160,7 +160,7 @@ func (u *UI) stickerCellView(gtx C, s core.Snapshot, path string, cell int) D {
 		return imaging.Fit(img, image.Pt(px, px)), nil
 	})
 	if e.ok && cl.Hovered() { // the one under the pointer moves
-		if f, ok := u.anim.get("s:"+path, px, true, false, func() (string, error) { return path, nil }); ok {
+		if f, ok := u.anim.get("s:"+path, px, true, false, false, func() (string, error) { return path, nil }); ok {
 			e.op = f
 		}
 	}

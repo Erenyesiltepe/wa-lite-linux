@@ -127,6 +127,15 @@ func (d *DB) StickersLike(b []byte) []Msg {
 	return d.stickers(`instr(raw,?)>0 ORDER BY ts DESC LIMIT 5`, b)
 }
 
+// StickersWithSound lists copies of a sticker, named by the hash of its
+// picture, that came with a sound; newest first.
+func (d *DB) StickersWithSound(sum []byte) []Msg {
+	if len(sum) == 0 {
+		return nil
+	}
+	return d.stickers(`snd>0 AND instr(raw,?)>0 ORDER BY ts DESC LIMIT 5`, sum)
+}
+
 // AllStickers lists every sticker with its stored message.
 func (d *DB) AllStickers() []Msg { return d.stickers(`1=1 LIMIT ?`, -1) }
 

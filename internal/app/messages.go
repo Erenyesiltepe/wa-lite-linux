@@ -41,6 +41,9 @@ func (a *App) handleMessage(evt *events.Message, live bool) {
 		return
 	}
 	m, ok := a.toMsg(cli, evt, live)
+	if m.Snd > 0 {
+		log.Printf("sticker with sound %s: enveloped=%v", m.ID, evt.IsAudioSticker)
+	}
 	if ok && live {
 		m.TS = a.db.OrderTS(m.Chat, m.TS)
 	}
@@ -256,6 +259,7 @@ func (a *App) LoadOlderMessages() {
 
 // SelectChat opens a chat.
 func (a *App) SelectChat(chat string) {
+	a.StopSound() // its switch goes out of sight
 	a.set(func() {
 		a.selected, a.msgs, a.msgsMore, a.msgLimit = chat, nil, false, msgPage
 		a.err, a.attach = "", nil

@@ -124,6 +124,7 @@ func (a *App) SendSticker(chat, path string, reply *Reply) {
 	msg := &waE2E.Message{StickerMessage: st}
 	a.db.SetRaw(chat, id, rawMedia(msg))
 	if n := stickerSeconds(st); n > 0 {
+		msg = &waE2E.Message{AudioStickerMessage: &waE2E.FutureProofMessage{Message: msg}} // WhatsApp's envelope for these
 		a.db.SetSound(chat, id, n)
 		a.refresh(chat)
 	}
@@ -134,8 +135,31 @@ func (a *App) SendSticker(chat, path string, reply *Reply) {
 	}
 }
 
-// stickerMessage uploads a sticker, together with its sound when it has one.
+// forwardDays is how old a copy of a sticker may be to send its files again
+// without uploading them; WhatsApp deletes media after about a month.
+const forwardDays = 7
+
+// stickerMessage builds the message for a sticker file. A sticker that was seen
+// with a sound is sent with it: a recent copy is passed on as it is, otherwise
+// picture and sound are uploaded.
 func (a *App) stickerMessage(ctx context.Context, cli *whatsmeow.Client, path string, data []byte, w, h int) (*waE2E.StickerMessage, error) {
+	sum := sha256.Sum256(data)
+	voiced := a.db.StickersWithSound(sum[:])
+	if len(voiced) > 0 && time.Since(time.Unix(voiced[0].TS, 0)) < forwardDays*24*time.Hour {
+		var m waE2E.Message
+		if proto.Unmarshal(voiced[0].Raw, &m) == nil && stickerSeconds(m.GetStickerMessage()) > 0 {
+			st := m.GetStickerMessage()
+			st.ContextInfo = nil // whoever it answered is not our business
+			st.GetAudioMessage().ContextInfo = nil
+			st.StickerSentTS = proto.Int64(time.Now().UnixMilli())
+			return st, nil
+		}
+	}
+	for _, m := range voiced {
+		if _, err := a.stickerSound(m); err == nil { // now in the cache, read below
+			break
+		}
+	}
 	up, err := cli.Upload(ctx, data, whatsmeow.MediaImage)
 	if err != nil {
 		return nil, err
@@ -192,18 +216,55 @@ func (a *App) stickerSound(m store.Msg) (string, error) {
 	return p, os.WriteFile(p, b, 0o600)
 }
 
-// PlaySticker plays the sound of a sticker; playing it again restarts it.
+// PlaySticker plays the sound of a sticker from the start.
 func (a *App) PlaySticker(m store.Msg) {
 	if m.Snd == 0 {
 		return
 	}
-	p, err := a.stickerSound(m)
+	var turn int
+	a.set(func() {
+		a.soundTurn++
+		turn, a.sounding = a.soundTurn, m.Key()
+	})
+	over := func() { // a later clip or a stop may have taken over meanwhile
+		a.set(func() {
+			if a.soundTurn == turn {
+				a.sounding = ""
+			}
+		})
+	}
+	p, err := a.stickerSound(m) // may download
+	a.mu.Lock()
+	wanted := a.soundTurn == turn
+	a.mu.Unlock()
+	if !wanted {
+		return
+	}
 	if err == nil {
-		err = audio.PlayOpus(p)
+		err = audio.PlayOpus(p, over)
 	}
 	if err != nil {
+		over()
 		log.Printf("sticker sound %s: %v", m.ID, err)
 		a.ShowToast("Çıkartmanın sesi açılamadı")
+	}
+}
+
+// StopSound silences the sticker that is playing.
+func (a *App) StopSound() {
+	a.set(func() { a.soundTurn++; a.sounding = "" })
+	audio.Stop()
+}
+
+// ToggleSound turns the sound of a sticker on or off.
+func (a *App) ToggleSound(m store.Msg) {
+	a.mu.Lock()
+	on := a.sounding == m.Key()
+	a.mu.Unlock()
+	if on {
+		a.StopSound()
+	} else {
+		a.PlaySticker(m)
 	}
 }
 
@@ -250,6 +311,10 @@ func (a *App) cacheSentStickers() {
 	msgs, paths := a.recentSent()
 	got, gone := 0, 0
 	for i, m := range msgs {
+		var raw waE2E.Message
+		if proto.Unmarshal(m.Raw, &raw) == nil && stickerSeconds(raw.GetStickerMessage()) > 0 {
+			a.stickerSound(m) // best effort, while it is still there
+		}
 		if fileExists(paths[i]) {
 			continue
 		}

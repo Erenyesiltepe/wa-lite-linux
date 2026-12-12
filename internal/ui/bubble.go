@@ -302,7 +302,12 @@ func mediaSize(gtx C, m store.Msg, maxW int) image.Point {
 func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, rounded bool) D {
 	k := m.Key()
 	open, save := u.mediaBt.get(k), u.saveBt.get(k)
-	play := false
+	play, loud := false, m.Snd > 0 && s.Sounding == k
+	snd := u.mediaBt.get("snd:" + k)
+	if m.Snd > 0 && snd.Clicked(gtx) {
+		play = !loud // turning the sound on also starts the picture
+		go u.a.ToggleSound(m)
+	}
 	if open.Clicked(gtx) {
 		switch m.Kind {
 		case store.KindSticker:
@@ -334,7 +339,7 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 		})
 	}
 	if m.Kind == store.KindSticker && full.ok {
-		if f, ok := u.anim.get(k, box.X, true, play, func() (string, error) { return u.a.EnsureLocal(m) }); ok {
+		if f, ok := u.anim.get(k, box.X, true, play, loud, func() (string, error) { return u.a.EnsureLocal(m) }); ok {
 			full.op = f
 		}
 	}
@@ -368,14 +373,17 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 				if m.Kind == store.KindVideo {
 					layout.Center.Layout(gtx, playBadge)
 				}
-				if m.Snd > 0 {
-					layout.SW.Layout(gtx, u.soundBadge)
-				}
 				if s.Busy[k] || (full.loading && m.Kind == store.KindImage) {
 					layout.S.Layout(gtx, func(gtx C) D { return u.pill(gtx, "İndiriliyor…") })
 				}
 				return D{Size: box}
 			})
+		}),
+		layout.Expanded(func(gtx C) D { // beside the picture's click area, not inside it: the switch must not also count as a click on the sticker
+			if m.Snd == 0 {
+				return D{}
+			}
+			return layout.SW.Layout(gtx, func(gtx C) D { return u.soundSwitch(gtx, snd, loud) })
 		}),
 		layout.Stacked(func(gtx C) D {
 			if !open.Hovered() && !save.Hovered() {
@@ -393,13 +401,20 @@ func (u *UI) mediaBox(gtx C, s core.Snapshot, m store.Msg, box image.Point, roun
 	)
 }
 
-// soundBadge marks a sticker that has a sound; a click plays it.
-func (u *UI) soundBadge(gtx C) D {
+// soundSwitch is the speaker on a sticker that has a sound: crossed out while
+// silent, lit while it plays.
+func (u *UI) soundSwitch(gtx C, cl *widget.Clickable, on bool) D {
 	return layout.UniformInset(4).Layout(gtx, func(gtx C) D {
-		sz := image.Pt(gtx.Dp(24), gtx.Dp(24))
-		fillRR(gtx, sz, rgba(0x000000, 0xA6), 12)
-		gtx.Constraints = layout.Exact(sz)
-		return layout.Center.Layout(gtx, func(gtx C) D { return strokeIcon(gtx, 16, colWhite, icSound) })
+		return cl.Layout(gtx, func(gtx C) D {
+			sz := image.Pt(gtx.Dp(26), gtx.Dp(26))
+			ic, bg := icMute, rgba(0x000000, 0xA6)
+			if on {
+				ic, bg = icSound, colAccent
+			}
+			fillRR(gtx, sz, hoverBg(gtx, cl, bg, mix(bg, colWhite, .15), mix(bg, colWhite, .25)), 13)
+			gtx.Constraints = layout.Exact(sz)
+			return layout.Center.Layout(gtx, func(gtx C) D { return strokeIcon(gtx, 17, colWhite, ic) })
+		})
 	})
 }
 

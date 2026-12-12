@@ -26,9 +26,9 @@ var (
 	stop chan struct{} // closes to end the clip that is playing
 )
 
-// PlayOpus starts playing an Ogg Opus file and returns. A clip that is still
-// playing is cut off.
-func PlayOpus(path string) error {
+// PlayOpus starts playing an Ogg Opus file and returns; done runs when it is
+// over or cut off. A clip that is still playing is cut off.
+func PlayOpus(path string, done func()) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -42,9 +42,23 @@ func PlayOpus(path string) error {
 	if stop != nil {
 		close(stop)
 	}
-	stop = make(chan struct{})
-	go win32.PlayPCM(pcm, rate, ch, stop)
+	end := make(chan struct{})
+	stop = end
+	go func() {
+		win32.PlayPCM(pcm, rate, ch, end)
+		done()
+	}()
 	return nil
+}
+
+// Stop ends the clip that is playing, if any.
+func Stop() {
+	mu.Lock()
+	defer mu.Unlock()
+	if stop != nil {
+		close(stop)
+		stop = nil
+	}
 }
 
 // decode turns an Ogg Opus file into 16-bit samples. The file comes from

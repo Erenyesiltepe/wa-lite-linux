@@ -39,6 +39,7 @@ type animSticker struct {
 	cur     paint.ImageOp
 	ok      bool // cur holds a frame of a running animation
 	running bool
+	loud    bool // its sound is on
 	static  bool // a still sticker: nothing to play
 	drawn   int  // UI frame it was last drawn in
 }
@@ -62,8 +63,9 @@ func (a *anims) nextFrame() {
 }
 
 // get returns the current frame of a sticker while it plays. auto starts it
-// when it has just come into view; play starts it now. path may download.
-func (a *anims) get(key string, box int, auto, play bool, path func() (string, error)) (paint.ImageOp, bool) {
+// when it has just come into view; play starts it now; loud keeps it going while
+// its sound is on. path may download.
+func (a *anims) get(key string, box int, auto, play, loud bool, path func() (string, error)) (paint.ImageOp, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := a.m[key]
@@ -72,7 +74,7 @@ func (a *anims) get(key string, box int, auto, play bool, path func() (string, e
 		a.m[key] = st
 	}
 	appeared := a.frame-st.drawn > 1
-	st.drawn = a.frame
+	st.drawn, st.loud = a.frame, loud
 	if (play || auto && appeared) && !st.running && !st.static && a.running < animMax {
 		st.running = true
 		a.running++
@@ -134,6 +136,7 @@ func (a *anims) play(st *animSticker, box int, path func() (string, error)) {
 		start  = time.Now()
 		due    = start
 		rounds int
+		loud   bool
 		shown  time.Time // beat of the last frame on screen
 	)
 	for i := 0; ; {
@@ -172,12 +175,16 @@ func (a *anims) play(st *animSticker, box int, path func() (string, error)) {
 
 			a.mu.Lock()
 			visible := a.frame-st.drawn <= 2
+			loud = st.loud
 			st.cur, st.ok = op, true
 			a.mu.Unlock()
 			if !visible || !a.focused() {
 				return
 			}
 			a.redraw()
+		}
+		if loud {
+			continue // the clip has an end of its own
 		}
 		if el := time.Since(start); last && rounds >= animRounds && el >= animMin || el > animCap {
 			return
