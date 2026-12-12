@@ -3,7 +3,7 @@
 <h1 align="center">wa-lite</h1>
 
 <p align="center">A small, native WhatsApp client for Windows, written in Go.<br>
-No browser engine inside: one process, ~110 MB RAM and ~0% CPU when idle.</p>
+No browser engine inside: one process, ~120 MB RAM and ~0% CPU when idle.</p>
 
 ---
 
@@ -14,10 +14,13 @@ nothing. wa-lite does the everyday parts of WhatsApp without the browser.
 | | WhatsApp Desktop | wa-lite |
 |---|---|---|
 | Processes | 9 | 1 |
-| RAM (idle, chats loaded) | ~1336 MB | ~110 MB |
+| RAM (idle, chats loaded) | ~1336 MB | ~120 MB |
 | CPU (idle) | ~29% of one core | ~0% |
 
-About 75 MB of wa-lite's footprint is the GPU driver; the app itself is ~30 MB.
+That is the working set with the window open. Task Manager's memory column, which leaves out
+shared pages, shows ~90 MB, and 60-70 MB while it sits in the notification area. Most of it is
+the GPU driver; the app's own heap is ~22 MB. An animated sticker uses about 5% of one core for
+the few seconds it plays.
 
 ## Features
 
