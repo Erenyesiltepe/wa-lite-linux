@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"runtime"
 	"time"
 
 	"wa-lite/internal/update"
@@ -19,7 +20,7 @@ const (
 // periodically, downloading it in the background. Installing waits for the
 // user (ApplyUpdate), so a message being typed is never cut off.
 func (a *App) updateLoop() {
-	if update.Version == "dev" {
+	if update.Version == "dev" || runtime.GOOS != "windows" { // releases carry only wa-lite.exe
 		return
 	}
 	exe, err := os.Executable()

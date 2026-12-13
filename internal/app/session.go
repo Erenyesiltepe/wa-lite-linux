@@ -81,6 +81,7 @@ func (a *App) connect() {
 	})
 
 	if loggedIn {
+		cli.InitialAutoReconnect = true // started at sign-in, often before the network is up
 		if err := cli.Connect(); err != nil {
 			log.Printf("connect: %v", err)
 			a.set(func() { a.status = StatusOffline })

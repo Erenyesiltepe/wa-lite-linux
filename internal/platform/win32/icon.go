@@ -1,3 +1,5 @@
+//go:build windows
+
 package win32
 
 import "unsafe"
@@ -7,9 +9,6 @@ var (
 	procPostMessageW             = user32.NewProc("PostMessageW")
 	procGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
 )
-
-// IconSource returns PNG bytes of the app icon at the smallest size >= px.
-type IconSource func(px int) (png []byte, size int)
 
 func hicon(src IconSource, px int) uintptr {
 	b, size := src(px)

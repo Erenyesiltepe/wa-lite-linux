@@ -1,12 +1,12 @@
+//go:build windows
+
 package win32
 
 import (
 	"bytes"
 	"image"
 	"image/color"
-	"image/draw"
 	"image/png"
-	"math"
 	"runtime"
 	"strconv"
 	"sync"
@@ -114,31 +114,12 @@ func badgeLoop() {
 	}
 }
 
-// dotIcon is the app icon with a red dot in its lower right corner.
 func dotIcon(src IconSource) uintptr {
-	b, _ := src(32)
-	base, err := png.Decode(bytes.NewReader(b))
-	if err != nil {
+	img := dotImage(src)
+	if img == nil {
 		return 0
 	}
-	r := base.Bounds()
-	img := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
-	draw.Draw(img, img.Rect, base, r.Min, draw.Src)
-	size := float64(r.Dx())
-	rad := size * .24
-	cx, cy := size-rad-.5, size-rad-.5
-	for y := 0; y < r.Dy(); y++ {
-		for x := 0; x < r.Dx(); x++ {
-			d := math.Hypot(float64(x)+.5-cx, float64(y)+.5-cy)
-			switch {
-			case d <= rad:
-				img.SetNRGBA(x, y, color.NRGBA{0xE5, 0x48, 0x4D, 0xFF})
-			case d <= rad+1.5: // a gap, so the dot stands out
-				img.SetNRGBA(x, y, color.NRGBA{})
-			}
-		}
-	}
-	return pngIcon(img, r.Dx())
+	return pngIcon(img, img.Rect.Dx())
 }
 
 // 3x5 pixel digits and '+'.

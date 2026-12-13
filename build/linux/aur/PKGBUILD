@@ -1,0 +1,57 @@
+# Maintainer: Erenyesiltepe
+pkgname=wa-lite-linux-git
+pkgver=0.1.r17.g0000000
+pkgrel=1
+pkgdesc="Small native WhatsApp client without a browser engine (Linux port, unofficial)"
+arch=(x86_64)
+url="https://github.com/Erenyesiltepe/wa-lite-linux"
+license=(MIT OFL-1.1)
+depends=(glibc hicolor-icon-theme libglvnd libx11 libxcb libxcursor libxfixes libxkbcommon libxkbcommon-x11 wayland xdg-utils)
+makedepends=(git go)
+optdepends=('wl-clipboard: paste files and images, copy images'
+            'xdg-desktop-portal: file dialog'
+            'libpulse: sticker sound'
+            'ffmpeg: previews for sent videos'
+            'xdg-user-dirs: localized Downloads folder')
+provides=(wa-lite)
+conflicts=(wa-lite)
+options=(!debug)
+source=("$pkgname::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$pkgname"
+  printf '0.1.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export GOPATH="$srcdir/gopath"
+  go mod download -modcacherw
+}
+
+build() {
+  cd "$pkgname"
+  export GOPATH="$srcdir/gopath"
+  export CGO_CPPFLAGS="$CPPFLAGS" CGO_CFLAGS="$CFLAGS" CGO_CXXFLAGS="$CXXFLAGS" CGO_LDFLAGS="$LDFLAGS"
+  go build -tags novulkan -trimpath -buildmode=pie -mod=readonly -modcacherw \
+    -ldflags "-linkmode=external" -o wa-lite ./cmd/wa-lite
+}
+
+check() {
+  cd "$pkgname"
+  export GOPATH="$srcdir/gopath" XDG_CONFIG_HOME="$srcdir/config"
+  go test -tags novulkan -modcacherw ./...
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 wa-lite "$pkgdir/usr/bin/wa-lite"
+  install -Dm644 build/linux/wa-lite.desktop "$pkgdir/usr/share/applications/wa-lite.desktop"
+  local s
+  for s in 16 24 32 48 64 128 256; do
+    install -Dm644 "assets/icon/icon-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x$s/apps/wa-lite.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 assets/fonts/Inter-LICENSE.txt assets/fonts/NotoEmoji-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

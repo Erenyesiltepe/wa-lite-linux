@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -22,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"wa-lite/internal/imaging"
+	"wa-lite/internal/platform/win32"
 	"wa-lite/internal/store"
 )
 
@@ -334,7 +334,7 @@ func videoFrame(path string) []byte {
 	}
 	cmd := exec.Command(ff, "-v", "quiet", "-ss", "0.5", "-i", path, "-frames:v", "1",
 		"-vf", "scale=320:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	win32.HideConsole(cmd)
 	out, err := cmd.Output()
 	if err != nil || len(out) == 0 {
 		return nil

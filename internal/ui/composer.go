@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"gioui.org/font"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -93,7 +94,11 @@ func (u *UI) handleComposer(gtx C, s core.Snapshot) {
 			break
 		}
 		if e, ok := ev.(key.Event); ok && e.State == key.Press {
-			go u.paste()
+			if win32.ClipboardReady() {
+				go u.paste()
+			} else {
+				gtx.Execute(clipboard.ReadCmd{Tag: &u.composer}) // text only
+			}
 		}
 	}
 	select {

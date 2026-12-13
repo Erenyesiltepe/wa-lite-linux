@@ -1,12 +1,16 @@
+//go:build windows
+
 // Package win32 wraps the few Windows APIs wa-lite needs: title bar colours,
 // window icon, file dialog, clipboard, shell open and known folders.
 package win32
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -126,6 +130,11 @@ func utf16z(s string) []uint16 {
 	return out
 }
 
+// HideConsole keeps cmd from flashing a console window.
+func HideConsole(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+}
+
 func ShellOpen(path string) {
 	verb, _ := windows.UTF16PtrFromString("open")
 	file, _ := windows.UTF16PtrFromString(path)
@@ -163,12 +172,8 @@ const (
 	cfHDROP       = 15
 )
 
-// Clip is what Ctrl+V found on the Windows clipboard.
-type Clip struct {
-	Files []string // copied files (Explorer)
-	PNG   []byte   // an image, re-encoded as PNG
-	Text  string
-}
+// ClipboardReady reports whether ReadClipboard can work here.
+func ClipboardReady() bool { return true }
 
 func clipBytes(format uintptr) []byte {
 	h, _, _ := procGetClipboardData.Call(format)

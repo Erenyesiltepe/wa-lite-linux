@@ -1,3 +1,5 @@
+//go:build windows
+
 package win32
 
 import (
@@ -7,10 +9,6 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 )
-
-// TrayFlag on the command line starts wa-lite hidden in the notification area;
-// the autostart entry passes it so signing in to Windows opens no window.
-const TrayFlag = "--tray"
 
 const (
 	runKey     = `Software\Microsoft\Windows\CurrentVersion\Run`

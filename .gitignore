@@ -3,3 +3,6 @@
 *.part
 *.exe~
 *.exe.old
+/wa-lite
+*.pkg.tar.zst
+/build/linux/aur/*/

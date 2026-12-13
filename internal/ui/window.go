@@ -1,54 +1,41 @@
 package ui
 
 import (
-	"os"
 	"time"
 
 	"gioui.org/app"
 	"gioui.org/op"
 	"gioui.org/unit"
 
-	"wa-lite/assets"
 	core "wa-lite/internal/app"
 	"wa-lite/internal/diag"
 	"wa-lite/internal/platform/win32"
 )
 
-// Run opens the window and drives it until it is closed. hidden starts it in
-// the notification area (launched with Windows).
+// Run opens the window and drives it until the app should quit. hidden starts
+// it in the notification area (launched at sign-in).
 func Run(w *app.Window, a *core.App, hidden bool) {
-	w.Option(app.Title("wa-lite"), app.Size(unit.Dp(1100), unit.Dp(720)), app.MinSize(unit.Dp(760), unit.Dp(480)))
+	sh := newShell(w, a, hidden)
 	u := New(a, w.Invalidate)
+	for {
+		w.Option(app.Title("wa-lite"), app.Size(unit.Dp(1100), unit.Dp(720)), app.MinSize(unit.Dp(760), unit.Dp(480)))
+		drive(w, a, u, sh)
+		if !sh.reopen() {
+			return
+		}
+	}
+}
+
+// drive runs one window from opening to closing.
+func drive(w *app.Window, a *core.App, u *UI, sh *shell) {
 	var ops op.Ops
-	centered := false
 	var trim *time.Timer
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
 			return
-		case app.Win32ViewEvent:
-			if e.HWND != 0 {
-				win32.StyleTitleBar(e.HWND, win32.ColorRef(HexCaption), win32.ColorRef(HexCaptionText), win32.ColorRef(HexEdge))
-				win32.SetWindowIcon(e.HWND, assets.Icon)
-				a.SetWindow(e.HWND)
-				win32.BadgeWindow(e.HWND, assets.Icon)
-				hide := hidden
-				hidden = false
-				go func() {
-					win32.EnableFileDrop(e.HWND, a.AddAttachments)
-					win32.EnableTray(e.HWND, assets.Icon, "wa-lite", func() { a.SetFocused(false) }, func() {
-						a.Shutdown()
-						os.Exit(0)
-					})
-					if hide {
-						win32.HideToTray(e.HWND)
-					}
-				}()
-				if !centered {
-					centered = true
-					win32.CenterWindow(e.HWND)
-				}
-			}
+		case app.ViewEvent:
+			sh.view(e)
 		case app.ConfigEvent:
 			a.SetFocused(e.Config.Focused)
 			if e.Config.Focused {
@@ -66,5 +53,6 @@ func Run(w *app.Window, a *core.App, hidden bool) {
 			u.Layout(gtx)
 			e.Frame(gtx.Ops)
 		}
+		sh.tick(w)
 	}
 }

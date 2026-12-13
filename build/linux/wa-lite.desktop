@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=wa-lite
+GenericName=WhatsApp Client
+Comment=Small native WhatsApp client
+Exec=wa-lite
+Icon=wa-lite
+Categories=Network;InstantMessaging;
+Keywords=whatsapp;chat;message;
+StartupWMClass=wa-lite

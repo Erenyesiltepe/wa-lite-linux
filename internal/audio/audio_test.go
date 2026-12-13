@@ -11,7 +11,8 @@ import (
 
 // Decodes every Opus file the app has downloaded.
 func TestDecodeStoredClips(t *testing.T) {
-	dir := filepath.Join(os.Getenv("APPDATA"), "wa-lite", "media")
+	base, _ := os.UserConfigDir()
+	dir := filepath.Join(base, "wa-lite", "media")
 	files, _ := filepath.Glob(filepath.Join(dir, "*.ogg"))
 	more, _ := filepath.Glob(filepath.Join(dir, "stickercache", "*.ogg"))
 	files = append(files, more...)
@@ -50,7 +51,8 @@ func TestPlayStops(t *testing.T) {
 }
 
 func TestStopEndsClip(t *testing.T) {
-	dir := filepath.Join(os.Getenv("APPDATA"), "wa-lite", "media", "stickercache")
+	base, _ := os.UserConfigDir()
+	dir := filepath.Join(base, "wa-lite", "media", "stickercache")
 	files, _ := filepath.Glob(filepath.Join(dir, "*.ogg"))
 	if len(files) == 0 {
 		t.Skip("no clips on disk")
